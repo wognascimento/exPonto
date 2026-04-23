@@ -2,7 +2,7 @@
 
 Duracao estimada: 3 a 5 minutos.
 
-Objetivo: apresentar o fluxo principal do aplicativo para usuarios de campo.
+Objetivo: apresentar o fluxo principal do aplicativo para usuarios de campo, com foco em apontamento, sincronizacao, ajustes e recuperacao de senha.
 
 ## Cena 1 - Abertura
 
@@ -26,7 +26,7 @@ Imagem sugerida: tela de login.
 
 Narracao:
 
-"Ao receber o acesso por e-mail, abra o aplicativo, informe seu e-mail e a senha temporaria. No primeiro acesso, o aplicativo pode solicitar a troca da senha. Depois disso, os dados ficam salvos no dispositivo para uso offline."
+"Ao receber o acesso por e-mail, abra o aplicativo, informe seu e-mail e a senha temporaria. No primeiro acesso, o aplicativo solicita a troca da senha. Depois disso, os dados principais ficam salvos no dispositivo para uso offline."
 
 Texto na tela:
 
@@ -37,11 +37,11 @@ Texto na tela:
 
 Duracao: 30 segundos.
 
-Imagem sugerida: abas Clientes, Integrantes e Configuracoes.
+Imagem sugerida: abas Clientes, Integrantes e Config.
 
 Narracao:
 
-"Antes de iniciar o trabalho em campo, sincronize os dados. A aba Clientes atualiza os clientes autorizados. A aba Configuracoes sincroniza as funcoes. A aba Integrantes sincroniza integrantes e apontamentos."
+"Antes de iniciar o trabalho em campo, sincronize os dados. A aba Clientes atualiza os clientes autorizados. A aba Integrantes sincroniza integrantes e apontamentos. A aba Config atualiza as funcoes autorizadas."
 
 Texto na tela:
 
@@ -49,7 +49,7 @@ Texto na tela:
 
 ## Cena 4 - Cadastro e Biometria de Integrante
 
-Duracao: 40 segundos.
+Duracao: 35 segundos.
 
 Imagem sugerida: aba Integrantes e camera de biometria.
 
@@ -64,7 +64,7 @@ Texto na tela:
 
 ## Cena 5 - Registro de Ponto
 
-Duracao: 45 segundos.
+Duracao: 40 segundos.
 
 Imagem sugerida: aba Ponto, cliente proximo e camera.
 
@@ -77,77 +77,110 @@ Texto na tela:
 "GPS + Cliente + Biometria facial"
 "Funciona offline"
 
-## Cena 6 - Clientes e Historico
+## Cena 6 - Ajuste de Localizacao
 
-Duracao: 40 segundos.
+Duracao: 30 segundos.
 
-Imagem sugerida: aba Clientes e detalhe de um cliente.
+Imagem sugerida: aba Clientes e botao Ajustar Localizacao.
 
 Narracao:
 
-"Na aba Clientes, e possivel consultar os apontamentos por cliente. O aplicativo mostra o historico por dia, os integrantes, os horarios, o total de diarias e os valores aprovados ou nao aprovados."
+"A aba Clientes e usada para ajustes de localizacao. Se a coordenada do cliente estiver incorreta, toque em Ajustar Localizacao, informe a nova posicao e o motivo, e envie a solicitacao. O administrador recebe um e-mail para aprovar ou recusar."
 
 Texto na tela:
 
-"Historico por cliente"
-"Resumo de valores"
+"Clientes = ajustes de localizacao"
+"Solicitacao enviada para aprovacao"
 
-## Cena 7 - Ajuste de Localizacao
+## Cena 7 - Aba Meus Pontos
+
+Duracao: 30 segundos.
+
+Imagem sugerida: lista da aba Meus Pontos.
+
+Narracao:
+
+"Na aba Meus Pontos, o usuario consulta apenas os clientes que ja possuem apontamento. Aqui ficam o historico, o resumo por dia e o envio das informacoes por e-mail."
+
+Texto na tela:
+
+"Meus Pontos"
+"Historico e resumo do usuario"
+
+## Cena 8 - Resumo do Dia
 
 Duracao: 35 segundos.
 
-Imagem sugerida: botao Ajustar Localizacao.
+Imagem sugerida: detalhe de um cliente e depois um dia selecionado.
 
 Narracao:
 
-"Se a localizacao do cliente estiver incorreta, toque em Ajustar Localizacao. Informe a nova posicao e envie a solicitacao. O administrador recebe um e-mail para aprovar ou recusar. Enquanto isso, os apontamentos ficam pendentes."
+"Ao entrar em um cliente, o aplicativo mostra os dias com apontamento. Em cada dia, e possivel ver quantidade de pessoas com batidas pares, valores aprovados e nao aprovados, e a indicacao de que existem ajustes."
 
 Texto na tela:
 
-"Ajuste enviado para aprovacao"
+"Resumo por dia"
+"Valor aprovado e nao aprovado"
 
-## Cena 8 - Batidas Impares
+## Cena 9 - Ajuste de Batida Impar
 
 Duracao: 40 segundos.
 
-Imagem sugerida: bloco Pendencias de batida na aba Clientes.
+Imagem sugerida: card de integrante com batida pendente e botao Ajustar batida.
 
 Narracao:
 
-"Quando uma jornada fica com batida impar, por exemplo entrada sem saida, o sistema nao calcula o valor como aprovado. A pendencia aparece na aba Clientes. O usuario deve informar o horario correto por integrante e enviar para o administrador."
+"Quando uma jornada fica com batida impar, por exemplo entrada sem saida, o ajuste e feito dentro do proprio dia do apontamento. O usuario informa a data, o horario correto e o motivo. A solicitacao segue por e-mail para aprovacao do administrador."
 
 Texto na tela:
 
 "Batida impar = ajuste obrigatorio"
+"Ajuste feito dentro do dia"
 
-## Cena 9 - Recusados
+## Cena 10 - Status do Ajuste
 
 Duracao: 25 segundos.
+
+Imagem sugerida: card do integrante com os estados aguardando aprovacao, aprovado e recusado.
+
+Narracao:
+
+"Depois do envio, o aplicativo mostra o status do ajuste de batida. O usuario pode acompanhar se o ajuste esta aguardando aprovacao, se foi aprovado ou se foi recusado."
+
+Texto na tela:
+
+"Aguardando aprovacao"
+"Aprovado"
+"Recusado"
+
+## Cena 11 - Aba Recusados
+
+Duracao: 20 segundos.
 
 Imagem sugerida: aba Recusados.
 
 Narracao:
 
-"Na aba Recusados, o usuario consulta os ajustes de batida que foram negados pelo administrador. A tela mostra cliente, integrante, horario solicitado e motivo informado."
+"Na aba Recusados, o usuario consulta os ajustes de batida negados pelo administrador, com cliente, integrante, horario solicitado e motivo informado."
 
 Texto na tela:
 
 "Acompanhe ajustes recusados"
 
-## Cena 10 - Envio por E-mail e Encerramento
+## Cena 12 - Envio por E-mail e Recuperacao de Senha
 
 Duracao: 35 segundos.
 
-Imagem sugerida: aba Configuracoes.
+Imagem sugerida: envio por e-mail na aba Meus Pontos e depois tela Esqueceu a senha?.
 
 Narracao:
 
-"Na aba Configuracoes, e possivel enviar o resumo dos apontamentos por e-mail. O sistema gera um arquivo Excel em anexo com as informacoes sincronizadas. Ao final do trabalho, sincronize os dados para garantir que tudo esteja salvo na API."
+"Na aba Meus Pontos, tambem e possivel enviar o resumo dos apontamentos por e-mail em formato Excel. E, se o usuario esquecer a senha, basta usar a opcao de recuperacao para receber um codigo por e-mail e definir uma nova senha."
 
 Texto na tela:
 
-"Sincronize ao final do dia"
 "Resumo em XLSX por e-mail"
+"Recuperacao de senha por codigo"
 
 ## Fechamento
 
@@ -161,4 +194,3 @@ Texto na tela:
 
 "exPonto"
 "Controle seguro para equipe externa"
-

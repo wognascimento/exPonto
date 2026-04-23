@@ -12,6 +12,7 @@ import {
   TextInput,
   Platform,
   KeyboardAvoidingView,
+  Keyboard,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import * as Location from 'expo-location';
@@ -283,6 +284,7 @@ export default function ClientesScreen() {
   const [ajusteBatidaHora, setAjusteBatidaHora] = useState('');
   const [ajusteBatidaMotivo, setAjusteBatidaMotivo] = useState('');
   const [savingAjusteBatida, setSavingAjusteBatida] = useState(false);
+  const [keyboardHeight, setKeyboardHeight] = useState(0);
   
   // Ajuste de localizacao
   const [novaLatitude, setNovaLatitude] = useState('');
@@ -293,6 +295,23 @@ export default function ClientesScreen() {
 
   useEffect(() => {
     fetchClientes();
+  }, []);
+
+  useEffect(() => {
+    const showEvent = Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow';
+    const hideEvent = Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide';
+
+    const showSubscription = Keyboard.addListener(showEvent, (event) => {
+      setKeyboardHeight(event.endCoordinates?.height || 0);
+    });
+    const hideSubscription = Keyboard.addListener(hideEvent, () => {
+      setKeyboardHeight(0);
+    });
+
+    return () => {
+      showSubscription.remove();
+      hideSubscription.remove();
+    };
   }, []);
 
   const fetchClientes = async () => {
@@ -904,36 +923,12 @@ export default function ClientesScreen() {
             </TouchableOpacity>
           )}
         </View>
-        {pendenciasBatida.length > 0 && (
-          <View style={styles.pendenciasCard}>
-            <View style={styles.pendenciasHeader}>
-              <View>
-                <Text style={styles.pendenciasTitle}>Pendencias de batida</Text>
-                <Text style={styles.pendenciasSubtitle}>
-                  {pendenciasBatida.length} ajuste(s) aguardando envio ao admin
-                </Text>
-              </View>
-              <Ionicons name="alert-circle" size={24} color="#F57C00" />
-            </View>
-            {pendenciasBatida.map((pendencia) => (
-              <View key={pendencia.id} style={styles.pendenciaItem}>
-                <View style={styles.pendenciaInfo}>
-                  <Text style={styles.pendenciaCliente}>{pendencia.cliente_sigla || pendencia.cliente_nome}</Text>
-                  <Text style={styles.pendenciaIntegrante}>{pendencia.integrante_nome}</Text>
-                  <Text style={styles.pendenciaDetalhe}>
-                    {formatDate(pendencia.data)} - falta {pendencia.tipo_sugerido}
-                  </Text>
-                </View>
-                <TouchableOpacity
-                  style={styles.pendenciaButton}
-                  onPress={() => openAjusteBatidaModal(pendencia)}
-                >
-                  <Text style={styles.pendenciaButtonText}>Ajustar</Text>
-                </TouchableOpacity>
-              </View>
-            ))}
-          </View>
-        )}
+        <View style={styles.sectionHeaderOnly}>
+          <Text style={styles.sectionTitleOnly}>Ajustes de localizacao</Text>
+          <Text style={styles.sectionSubtitleOnly}>
+            Solicite correcao de coordenadas para liberar o cliente no apontamento.
+          </Text>
+        </View>
         {clientes.length === 0 ? (
           <View style={styles.emptyState}>
             <Ionicons name="business-outline" size={64} color="#ccc" />
@@ -947,52 +942,10 @@ export default function ClientesScreen() {
           </View>
         ) : (
           clientesFiltrados.map((cliente) => (
-            <View
-              key={cliente.id}
-              style={[
-                styles.card,
-                apontamentosPorCliente[cliente.id]?.total > 0 && styles.cardComApontamento,
-              ]}
-            >
-              <TouchableOpacity
-                style={styles.cardMain}
-                onPress={() => openClienteDetalhes(cliente)}
-              >
+            <View key={cliente.id} style={styles.card}>
+              <View style={styles.cardMain}>
                 <View style={styles.cardInfo}>
                   <Text style={styles.cardName}>{cliente.nome}</Text>
-                  {apontamentosPorCliente[cliente.id]?.total > 0 && (
-                    <View style={styles.apontamentoResumo}>
-                      <View style={styles.apontamentoResumoHeader}>
-                        <View
-                          style={[
-                            styles.statusBadge,
-                            apontamentosPorCliente[cliente.id]?.hoje > 0
-                              ? styles.statusApontamentoHoje
-                              : styles.statusApontamento,
-                          ]}
-                        >
-                          <Text style={styles.statusBadgeText}>
-                            {apontamentosPorCliente[cliente.id]?.hoje > 0 ? 'Apontamento hoje' : 'Com apontamento'}
-                          </Text>
-                        </View>
-                        {apontamentosPorCliente[cliente.id]?.pendentes > 0 && (
-                          <View style={[styles.statusBadge, styles.statusPendente]}>
-                            <Text style={styles.statusBadgeText}>
-                              {apontamentosPorCliente[cliente.id].pendentes} pendente(s)
-                            </Text>
-                          </View>
-                        )}
-                      </View>
-                      <Text style={styles.apontamentoResumoText}>
-                        {apontamentosPorCliente[cliente.id]?.hoje > 0
-                          ? `${apontamentosPorCliente[cliente.id].hoje} apontamento(s) hoje`
-                          : `${apontamentosPorCliente[cliente.id].total} apontamento(s) registrado(s)`}
-                        {apontamentosPorCliente[cliente.id]?.ultimo
-                          ? ` - Ultimo: ${formatDateTime(apontamentosPorCliente[cliente.id].ultimo!)}`
-                          : ''}
-                      </Text>
-                    </View>
-                  )}
                   <Text style={styles.cardSigla}>{cliente.sigla}</Text>
                   <View style={styles.locationInfo}>
                     <Ionicons name="location" size={14} color="#666" />
@@ -1011,8 +964,7 @@ export default function ClientesScreen() {
                     <Text style={styles.raioText}>Raio: {cliente.raio}m</Text>
                   </View>
                 </View>
-                <Ionicons name="chevron-forward" size={24} color="#007AFF" />
-              </TouchableOpacity>
+              </View>
               <TouchableOpacity
                 style={styles.ajusteButton}
                 onPress={() => openAjusteModal(cliente)}
@@ -1193,10 +1145,13 @@ export default function ClientesScreen() {
           >
             <ScrollView
               style={styles.ajusteScroll}
-              contentContainerStyle={styles.ajusteScrollContent}
+              contentContainerStyle={[
+                styles.ajusteScrollContent,
+                { paddingBottom: keyboardHeight > 0 ? keyboardHeight + 12 : 0 },
+              ]}
               keyboardShouldPersistTaps="handled"
             >
-              <View style={styles.ajusteContent}>
+              <View style={[styles.ajusteContent, keyboardHeight > 0 && { marginBottom: keyboardHeight }]}>
                 <View style={styles.ajusteHeader}>
                   <Text style={styles.ajusteTitle}>Ajustar Localizacao</Text>
                   <TouchableOpacity onPress={() => setAjusteModalVisible(false)}>
@@ -1292,10 +1247,13 @@ export default function ClientesScreen() {
           >
             <ScrollView
               style={styles.ajusteScroll}
-              contentContainerStyle={styles.ajusteScrollContent}
+              contentContainerStyle={[
+                styles.ajusteScrollContent,
+                { paddingBottom: keyboardHeight > 0 ? keyboardHeight + 12 : 0 },
+              ]}
               keyboardShouldPersistTaps="handled"
             >
-              <View style={styles.ajusteContent}>
+              <View style={[styles.ajusteContent, keyboardHeight > 0 && { marginBottom: keyboardHeight }]}>
                 <View style={styles.ajusteHeader}>
                   <Text style={styles.ajusteTitle}>Ajustar Batida</Text>
                   <TouchableOpacity onPress={() => setBatidaModalVisible(false)}>
@@ -1497,6 +1455,20 @@ const styles = StyleSheet.create({
     flex: 1,
     color: '#333',
     fontSize: 14,
+  },
+  sectionHeaderOnly: {
+    marginHorizontal: 16,
+    marginTop: 16,
+  },
+  sectionTitleOnly: {
+    fontSize: 18,
+    fontWeight: '700',
+    color: '#333',
+  },
+  sectionSubtitleOnly: {
+    fontSize: 13,
+    color: '#666',
+    marginTop: 4,
   },
   pendenciasCard: {
     backgroundColor: '#fff',

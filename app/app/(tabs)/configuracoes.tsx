@@ -14,7 +14,6 @@ import { useRouter } from 'expo-router';
 import { useAuth } from '../../src/contexts/AuthContext';
 import { SyncPanel } from '../../src/components/SyncPanel';
 import { getCachedFuncoes } from '../../src/services/offlineStorage';
-import { api, getApiErrorMessage } from '../../src/services/api';
 
 interface Funcao {
   id: string;
@@ -28,7 +27,6 @@ export default function ConfiguracoesScreen() {
   const [funcoes, setFuncoes] = useState<Funcao[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [sendingEmail, setSendingEmail] = useState(false);
 
   useEffect(() => {
     fetchFuncoes();
@@ -69,18 +67,6 @@ export default function ConfiguracoesScreen() {
 
   const formatCurrency = (value: number) => {
     return `R$ ${value.toFixed(2)}`;
-  };
-
-  const handleSendEmail = async () => {
-    setSendingEmail(true);
-    try {
-      await api.post('/apontamentos/enviar-email');
-      Alert.alert('Email enviado', 'As informacoes dos apontamentos sincronizados foram enviadas para seu email.');
-    } catch (error: any) {
-      Alert.alert('Erro', getApiErrorMessage(error, 'Falha ao enviar informacoes por email.'));
-    } finally {
-      setSendingEmail(false);
-    }
   };
 
   if (loading) {
@@ -143,31 +129,6 @@ export default function ConfiguracoesScreen() {
       <View style={styles.section}>
         <Text style={styles.sectionTitle}>Sincronização</Text>
         <SyncPanel mode="funcoes" onSynced={fetchFuncoes} />
-      </View>
-
-      {/* Email Section */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Envio por email</Text>
-        <View style={styles.emailCard}>
-          <Text style={styles.emailText}>
-            Envie para seu email o resumo dos apontamentos sincronizados com cliente, data, integrante, funcao, entrada,
-            saida, total de horas, valor e status da localizacao.
-          </Text>
-          <TouchableOpacity
-            style={[styles.emailButton, sendingEmail && styles.emailButtonDisabled]}
-            onPress={handleSendEmail}
-            disabled={sendingEmail}
-          >
-            {sendingEmail ? (
-              <ActivityIndicator color="#fff" />
-            ) : (
-              <>
-                <Ionicons name="mail-outline" size={20} color="#fff" />
-                <Text style={styles.emailButtonText}>Enviar informacoes por email</Text>
-              </>
-            )}
-          </TouchableOpacity>
-        </View>
       </View>
 
       {/* Logout */}
@@ -293,34 +254,6 @@ const styles = StyleSheet.create({
     fontSize: 14,
     color: '#4CAF50',
     marginTop: 4,
-  },
-  emailCard: {
-    backgroundColor: '#fff',
-    borderRadius: 8,
-    padding: 16,
-  },
-  emailText: {
-    fontSize: 14,
-    color: '#555',
-    lineHeight: 20,
-    marginBottom: 14,
-  },
-  emailButton: {
-    backgroundColor: '#007AFF',
-    borderRadius: 8,
-    height: 48,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-  },
-  emailButtonDisabled: {
-    opacity: 0.7,
-  },
-  emailButtonText: {
-    color: '#fff',
-    fontSize: 15,
-    fontWeight: '700',
   },
   logoutButton: {
     backgroundColor: '#fff',

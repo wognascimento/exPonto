@@ -18,6 +18,7 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 
 var builder = WebApplication.CreateBuilder(args);
+builder.Configuration.AddJsonFile("appsettings.Local.json", optional: true, reloadOnChange: true);
 
 builder.Services.ConfigureHttpJsonOptions(options =>
 {
@@ -260,8 +261,118 @@ api.MapPost("/auth/change-password", async (ChangePasswordRequest request, HttpC
     return Results.Ok(new { message = "Senha alterada com sucesso" });
 }).RequireAuthorization();
 
-api.MapPost("/auth/forgot-password", () => Results.Ok(new { message = "Solicitacao recebida" }));
-api.MapPost("/auth/reset-password", () => Results.Ok(new { message = "Senha redefinida" }));
+api.MapPost("/auth/forgot-password", async (
+    ForgotPasswordRequest request,
+    NpgsqlDataSource dataSource,
+    UserNotificationEmailService emailService,
+    CancellationToken cancellationToken) =>
+{
+    await using var db = await dataSource.OpenConnectionAsync();
+    var normalizedEmail = request.Email.Trim();
+    if (string.IsNullOrWhiteSpace(normalizedEmail))
+    {
+        return Results.BadRequest(new { detail = "Informe o email." });
+    }
+
+    var user = await db.QuerySingleOrDefaultAsync<UserRow>("""
+        select id, nome, email, password_hash as PasswordHash, must_change_password as MustChangePassword,
+               ativo, created_at as CreatedAt, updated_at as UpdatedAt
+        from users
+        where lower(email) = lower(@Email)
+        """, new { Email = normalizedEmail });
+
+    if (user is null || !user.Ativo)
+    {
+        return Results.Ok(new { message = "Se o email estiver cadastrado, voce recebera um codigo de recuperacao." });
+    }
+
+    var code = GeneratePasswordResetCode();
+    var createdAt = DateTime.UtcNow;
+    var expiresAt = createdAt.AddMinutes(15);
+
+    await db.ExecuteAsync("delete from password_reset_codes where user_id = @UserId or expires_at < now() or consumed_at is not null", new { UserId = user.Id });
+    await db.ExecuteAsync("""
+        insert into password_reset_codes (id, user_id, code, created_at, expires_at)
+        values (@Id, @UserId, @Code, @CreatedAt, @ExpiresAt)
+        """, new
+    {
+        Id = NewId(),
+        UserId = user.Id,
+        Code = code,
+        CreatedAt = createdAt,
+        ExpiresAt = expiresAt
+    });
+
+    var emailSent = await emailService.SendPasswordResetCodeAsync(user, code, expiresAt, cancellationToken);
+    if (!emailSent)
+    {
+        await db.ExecuteAsync("delete from password_reset_codes where user_id = @UserId and code = @Code", new { UserId = user.Id, Code = code });
+        return Results.Problem(
+            detail: "Nao foi possivel enviar o codigo de recuperacao por email.",
+            statusCode: StatusCodes.Status502BadGateway,
+            title: "Falha ao enviar email");
+    }
+
+    return Results.Ok(new { message = "Se o email estiver cadastrado, voce recebera um codigo de recuperacao." });
+});
+
+api.MapPost("/auth/reset-password", async (
+    ResetPasswordRequest request,
+    NpgsqlDataSource dataSource) =>
+{
+    await using var db = await dataSource.OpenConnectionAsync();
+    var code = request.Token.Trim();
+    if (string.IsNullOrWhiteSpace(code) || string.IsNullOrWhiteSpace(request.NewPassword))
+    {
+        return Results.BadRequest(new { detail = "Informe o codigo e a nova senha." });
+    }
+
+    var row = await db.QuerySingleOrDefaultAsync<PasswordResetCodeRow>("""
+        select pr.id as Id, pr.user_id as UserId, pr.code as Code, pr.created_at as CreatedAt,
+               pr.expires_at as ExpiresAt, pr.consumed_at as ConsumedAt,
+               u.nome, u.email, u.password_hash as PasswordHash,
+               u.must_change_password as MustChangePassword, u.ativo,
+               u.created_at as UserCreatedAt, u.updated_at as UserUpdatedAt
+        from password_reset_codes pr
+        join users u on u.id = pr.user_id
+        where pr.code = @Code
+          and pr.consumed_at is null
+          and pr.expires_at > now()
+        order by pr.created_at desc
+        limit 1
+        """, new { Code = code });
+
+    if (row is null || !row.Ativo)
+    {
+        return Results.BadRequest(new { detail = "Codigo invalido ou expirado." });
+    }
+
+    var now = DateTime.UtcNow;
+    await db.ExecuteAsync("""
+        update users
+        set password_hash = @PasswordHash, must_change_password = false, updated_at = @UpdatedAt
+        where id = @Id
+        """, new
+    {
+        Id = row.UserId,
+        PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.NewPassword),
+        UpdatedAt = now
+    });
+
+    await db.ExecuteAsync("""
+        update password_reset_codes
+        set consumed_at = @ConsumedAt
+        where id = @Id
+        """, new
+    {
+        Id = row.Id,
+        ConsumedAt = now
+    });
+
+    await db.ExecuteAsync("delete from sessions where user_id = @UserId", new { UserId = row.UserId });
+
+    return Results.Ok(new { message = "Senha redefinida com sucesso" });
+});
 
 api.MapPut("/users/{id}/authorizations", async (string id, UserAuthorizationUpdate request, HttpContext http, NpgsqlDataSource dataSource) =>
 {
@@ -1092,6 +1203,18 @@ static async Task EnsureRuntimeSchema(NpgsqlDataSource dataSource)
         """);
     await db.ExecuteAsync("create index if not exists ix_solicitacoes_batida_usuario_status on solicitacoes_ajuste_batida(id_usuario, status)");
     await db.ExecuteAsync("create index if not exists ix_solicitacoes_batida_approval_token on solicitacoes_ajuste_batida(approval_token)");
+    await db.ExecuteAsync("""
+        create table if not exists password_reset_codes (
+            id text primary key,
+            user_id text not null references users(id) on delete cascade,
+            code text not null,
+            created_at timestamptz not null default now(),
+            expires_at timestamptz not null,
+            consumed_at timestamptz null
+        )
+        """);
+    await db.ExecuteAsync("create index if not exists ix_password_reset_codes_user on password_reset_codes(user_id)");
+    await db.ExecuteAsync("create index if not exists ix_password_reset_codes_code on password_reset_codes(code)");
 }
 
 static async Task<UserRow?> CurrentUser(HttpContext http, NpgsqlConnection db)
@@ -1534,6 +1657,12 @@ static string GenerateTemporaryPassword()
     return new string(chars.ToArray());
 }
 
+static string GeneratePasswordResetCode()
+{
+    const string digits = "0123456789";
+    return new string(Enumerable.Range(0, 6).Select(_ => PickChar(digits)).ToArray());
+}
+
 static char PickChar(string source) => source[RandomNumberGenerator.GetInt32(source.Length)];
 
 static IReadOnlyList<ClienteCreate> ParseClientePayload(JsonElement body)
@@ -1874,6 +2003,23 @@ public sealed class UserRow
     public bool Ativo { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime? UpdatedAt { get; set; }
+}
+
+public sealed class PasswordResetCodeRow
+{
+    public string Id { get; set; } = "";
+    public string UserId { get; set; } = "";
+    public string Nome { get; set; } = "";
+    public string Email { get; set; } = "";
+    public string PasswordHash { get; set; } = "";
+    public bool MustChangePassword { get; set; }
+    public bool Ativo { get; set; }
+    public string Code { get; set; } = "";
+    public DateTime UserCreatedAt { get; set; }
+    public DateTime? UserUpdatedAt { get; set; }
+    public DateTime CreatedAt { get; set; }
+    public DateTime ExpiresAt { get; set; }
+    public DateTime? ConsumedAt { get; set; }
 }
 
 public sealed class FuncaoRow
@@ -2637,6 +2783,55 @@ public sealed class UserNotificationEmailService
         }
     }
 
+    public async Task<bool> SendPasswordResetCodeAsync(
+        UserRow user,
+        string code,
+        DateTime expiresAt,
+        CancellationToken cancellationToken)
+    {
+        if (!_emailOptions.Enabled)
+        {
+            return false;
+        }
+
+        if (string.IsNullOrWhiteSpace(_emailOptions.FromAddress) ||
+            string.IsNullOrWhiteSpace(_emailOptions.Smtp.Host))
+        {
+            _logger.LogWarning("Email de recuperacao nao enviado. Configure Email:FromAddress e Email:Smtp:Host.");
+            return false;
+        }
+
+        try
+        {
+            using var message = new MailMessage
+            {
+                From = new MailAddress(_emailOptions.FromAddress, _emailOptions.FromName),
+                Subject = "Codigo de recuperacao de senha",
+                Body = BuildPasswordResetEmail(user, code, expiresAt),
+                IsBodyHtml = true
+            };
+            message.To.Add(new MailAddress(user.Email, user.Nome));
+
+            using var client = new SmtpClient(_emailOptions.Smtp.Host, _emailOptions.Smtp.Port)
+            {
+                EnableSsl = _emailOptions.Smtp.EnableSsl
+            };
+
+            if (!string.IsNullOrWhiteSpace(_emailOptions.Smtp.UserName))
+            {
+                client.Credentials = new NetworkCredential(_emailOptions.Smtp.UserName, _emailOptions.Smtp.Password);
+            }
+
+            await client.SendMailAsync(message, cancellationToken);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Falha ao enviar codigo de recuperacao para {Email}", user.Email);
+            return false;
+        }
+    }
+
     private static string? FirstValidUrl(params string?[] urls)
     {
         foreach (var url in urls)
@@ -2682,6 +2877,33 @@ public sealed class UserNotificationEmailService
 
               <p style="margin:0;color:#59656b;font-size:14px;line-height:1.5;">Por seguranca, o aplicativo solicitara a troca da senha no primeiro acesso.</p>
               {downloadSection}
+            </div>
+          </div>
+        </body>
+        </html>
+        """;
+    }
+
+    private static string BuildPasswordResetEmail(UserRow user, string code, DateTime expiresAt)
+    {
+        var expiresText = expiresAt.ToLocalTime().ToString("dd/MM/yyyy HH:mm", CultureInfo.GetCultureInfo("pt-BR"));
+
+        return $"""
+        <!doctype html>
+        <html lang="pt-BR">
+        <body style="margin:0;padding:0;background:#f4f7f6;font-family:Arial,Helvetica,sans-serif;color:#1f2a2e;">
+          <div style="max-width:640px;margin:0 auto;padding:28px 16px;">
+            <div style="background:#ffffff;border:1px solid #dfe7e3;border-radius:8px;padding:28px;">
+              <h1 style="margin:0 0 12px;color:#004d43;font-size:22px;">Recuperacao de senha</h1>
+              <p style="margin:0 0 18px;font-size:15px;line-height:1.5;">Ola, {Html(user.Nome)}. Use o codigo abaixo para definir uma nova senha no aplicativo.</p>
+
+              <div style="background:#eef5df;border:1px solid #d9e8c4;border-radius:8px;padding:20px;margin:18px 0;text-align:center;">
+                <p style="margin:0 0 8px;font-size:13px;color:#59656b;">Codigo de recuperacao</p>
+                <p style="margin:0;font-size:32px;letter-spacing:8px;font-weight:bold;color:#004d43;">{Html(code)}</p>
+              </div>
+
+              <p style="margin:0;color:#59656b;font-size:14px;line-height:1.5;">Este codigo expira em <strong>{Html(expiresText)}</strong>.</p>
+              <p style="margin:16px 0 0;color:#59656b;font-size:14px;line-height:1.5;">Se voce nao solicitou a troca de senha, pode ignorar este email.</p>
             </div>
           </div>
         </body>
@@ -2762,6 +2984,13 @@ public record DeviceLoginResult(
 
 public record ChangePasswordRequest(
     [property: JsonPropertyName("current_password")] string CurrentPassword,
+    [property: JsonPropertyName("new_password")] string NewPassword);
+
+public record ForgotPasswordRequest(
+    [property: JsonPropertyName("email")] string Email);
+
+public record ResetPasswordRequest(
+    [property: JsonPropertyName("token")] string Token,
     [property: JsonPropertyName("new_password")] string NewPassword);
 
 public record UserAuthorizationUpdate(

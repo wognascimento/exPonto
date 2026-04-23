@@ -11,12 +11,15 @@ app/android/build/
 app/android/.cxx/
 app/android/local.properties
 app/.android-sdk/
+app/.metro-cache/
 app/dist/
 app/web-build/
 
 api/bin/
 api/obj/
+api/appsettings.Local.json
 publish/
+.dotnet/
 
 .DS_Store
 Thumbs.db

@@ -64,6 +64,19 @@ export interface PendingLocationAdjustment {
   created_at: string;
 }
 
+export interface PendingBeatAdjustment {
+  id: string;
+  pending_key: string;
+  request_id?: string | null;
+  cliente_id: string;
+  integrante_id: string;
+  data: string;
+  status: 'pendente' | 'aprovado' | 'recusado';
+  synced: boolean;
+  created_at: string;
+  updated_at?: string;
+}
+
 export interface RemoteApontamentosCacheResult {
   received: number;
   inserted: number;
@@ -127,6 +140,14 @@ async function getDb(): Promise<SQLite.SQLiteDatabase> {
 
     CREATE TABLE IF NOT EXISTS solicitacoes_ajuste_pendentes (
       id TEXT PRIMARY KEY NOT NULL,
+      payload TEXT NOT NULL,
+      synced INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS solicitacoes_ajuste_batida_pendentes (
+      id TEXT PRIMARY KEY NOT NULL,
+      pending_key TEXT NOT NULL,
       payload TEXT NOT NULL,
       synced INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL
@@ -438,6 +459,109 @@ export async function updateLocationAdjustmentStatus(id: string, status: Pending
     );
   } catch (e) {
     console.error('Error updating location adjustment status:', e);
+  }
+}
+
+export async function addPendingBeatAdjustment(adjustment: PendingBeatAdjustment): Promise<void> {
+  try {
+    const db = await getDb();
+    await db.runAsync(
+      `INSERT OR REPLACE INTO solicitacoes_ajuste_batida_pendentes
+        (id, pending_key, payload, synced, created_at)
+       VALUES (?, ?, ?, ?, ?)`,
+      adjustment.id,
+      adjustment.pending_key,
+      JSON.stringify(adjustment),
+      adjustment.synced ? 1 : 0,
+      adjustment.created_at
+    );
+  } catch (e) {
+    console.error('Error adding pending beat adjustment:', e);
+  }
+}
+
+export async function getPendingBeatAdjustments(): Promise<PendingBeatAdjustment[]> {
+  try {
+    const db = await getDb();
+    const rows = await db.getAllAsync<{ payload: string }>(
+      'SELECT payload FROM solicitacoes_ajuste_batida_pendentes ORDER BY created_at DESC'
+    );
+    return parsePayload<PendingBeatAdjustment>(rows);
+  } catch (e) {
+    console.error('Error reading pending beat adjustments:', e);
+    return [];
+  }
+}
+
+export async function updatePendingBeatAdjustmentStatus(
+  pendingKey: string,
+  status: PendingBeatAdjustment['status'],
+  requestId?: string | null
+): Promise<void> {
+  try {
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ payload: string }>(
+      'SELECT payload FROM solicitacoes_ajuste_batida_pendentes WHERE pending_key = ? ORDER BY created_at DESC LIMIT 1',
+      pendingKey
+    );
+    const payload = row?.payload ? JSON.parse(row.payload) : null;
+    if (!payload) return;
+
+    const nextPayload: PendingBeatAdjustment = {
+      ...payload,
+      status,
+      synced: status !== 'pendente',
+      request_id: requestId ?? payload.request_id ?? null,
+      updated_at: new Date().toISOString(),
+    };
+
+    await db.runAsync(
+      `UPDATE solicitacoes_ajuste_batida_pendentes
+          SET payload = ?, synced = ?
+        WHERE pending_key = ?`,
+      JSON.stringify(nextPayload),
+      nextPayload.synced ? 1 : 0,
+      pendingKey
+    );
+  } catch (e) {
+    console.error('Error updating pending beat adjustment status:', e);
+  }
+}
+
+export async function updatePendingBeatAdjustmentStatusByRequestId(
+  requestId: string,
+  status: PendingBeatAdjustment['status']
+): Promise<void> {
+  try {
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ payload: string }>(
+      `SELECT payload
+         FROM solicitacoes_ajuste_batida_pendentes
+        WHERE json_extract(payload, '$.request_id') = ?
+        ORDER BY created_at DESC
+        LIMIT 1`,
+      requestId
+    );
+    const payload = row?.payload ? JSON.parse(row.payload) : null;
+    if (!payload) return;
+
+    const nextPayload: PendingBeatAdjustment = {
+      ...payload,
+      status,
+      synced: status !== 'pendente',
+      updated_at: new Date().toISOString(),
+    };
+
+    await db.runAsync(
+      `UPDATE solicitacoes_ajuste_batida_pendentes
+          SET payload = ?, synced = ?
+        WHERE json_extract(payload, '$.request_id') = ?`,
+      JSON.stringify(nextPayload),
+      nextPayload.synced ? 1 : 0,
+      requestId
+    );
+  } catch (e) {
+    console.error('Error updating pending beat adjustment by request id:', e);
   }
 }
 
