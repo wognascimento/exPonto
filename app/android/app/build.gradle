@@ -2,7 +2,12 @@ apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
 
+import groovy.json.JsonSlurper
+
 def projectRoot = rootDir.getAbsoluteFile().getParentFile().getAbsolutePath()
+def expoConfig = new JsonSlurper().parse(new File(projectRoot, "app.json")).expo
+def appVersionName = expoConfig.version ?: "1.0.0"
+def appVersionCode = (expoConfig.android?.versionCode ?: 1) as Integer
 
 /**
  * This is the configuration block to customize your React Native Android app.
@@ -67,6 +72,11 @@ react {
  * Set this to true in release builds to optimize the app using [R8](https://developer.android.com/topic/performance/app-optimization/enable-app-optimization).
  */
 def enableMinifyInReleaseBuilds = (findProperty('android.enableMinifyInReleaseBuilds') ?: false).toBoolean()
+def releaseStoreFile = findProperty('EXPONTO_UPLOAD_STORE_FILE') ?: System.getenv('EXPONTO_UPLOAD_STORE_FILE')
+def releaseStorePassword = findProperty('EXPONTO_UPLOAD_STORE_PASSWORD') ?: System.getenv('EXPONTO_UPLOAD_STORE_PASSWORD')
+def releaseKeyAlias = findProperty('EXPONTO_UPLOAD_KEY_ALIAS') ?: System.getenv('EXPONTO_UPLOAD_KEY_ALIAS')
+def releaseKeyPassword = findProperty('EXPONTO_UPLOAD_KEY_PASSWORD') ?: System.getenv('EXPONTO_UPLOAD_KEY_PASSWORD')
+def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
 
 /**
  * The preferred build flavor of JavaScriptCore (JSC)
@@ -87,13 +97,13 @@ android {
     buildToolsVersion rootProject.ext.buildToolsVersion
     compileSdk rootProject.ext.compileSdkVersion
 
-    namespace 'com.anonymous.controleponto'
+    namespace 'br.com.cipolatti.exponto'
     defaultConfig {
-        applicationId 'com.anonymous.controleponto'
+        applicationId 'br.com.cipolatti.exponto'
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0.0"
+        versionCode appVersionCode
+        versionName appVersionName
 
         buildConfigField "String", "REACT_NATIVE_RELEASE_LEVEL", "\"${findProperty('reactNativeReleaseLevel') ?: 'stable'}\""
     }
@@ -104,15 +114,21 @@ android {
             keyAlias 'androiddebugkey'
             keyPassword 'android'
         }
+        release {
+            if (hasReleaseSigning) {
+                storeFile file(releaseStoreFile)
+                storePassword releaseStorePassword
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPassword
+            }
+        }
     }
     buildTypes {
         debug {
             signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            signingConfig hasReleaseSigning ? signingConfigs.release : signingConfigs.debug
             def enableShrinkResources = findProperty('android.enableShrinkResourcesInReleaseBuilds') ?: 'false'
             shrinkResources enableShrinkResources.toBoolean()
             minifyEnabled enableMinifyInReleaseBuilds

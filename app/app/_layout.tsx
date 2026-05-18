@@ -1,7 +1,7 @@
 import { Stack } from 'expo-router';
 import { useEffect } from 'react';
 import { AuthProvider, useAuth } from '../src/contexts/AuthContext';
-import { View, ActivityIndicator, StyleSheet } from 'react-native';
+import { View, ActivityIndicator, StyleSheet, Text, Image } from 'react-native';
 import React from 'react';
 import * as SplashScreen from 'expo-splash-screen';
 
@@ -19,7 +19,10 @@ function RootLayoutNav() {
   if (isLoading) {
     return (
       <View style={styles.loading}>
-        <ActivityIndicator size="large" color="#007AFF" />
+        <Image source={require('../assets/images/logo-ponto.png')} style={styles.logo} resizeMode="contain" />
+        <Text style={styles.brand}>ExPonto</Text>
+        <Text style={styles.subtitle}>Ponto Eletronico Equipe Externa</Text>
+        <ActivityIndicator size="large" color="#ffffff" style={styles.spinner} />
       </View>
     );
   }
@@ -48,6 +51,27 @@ const styles = StyleSheet.create({
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
-    backgroundColor: '#f5f5f5',
+    backgroundColor: '#000000',
+    paddingHorizontal: 24,
+  },
+  logo: {
+    width: 132,
+    height: 132,
+    marginBottom: 20,
+  },
+  brand: {
+    color: '#ffffff',
+    fontSize: 28,
+    fontWeight: '800',
+    marginBottom: 8,
+  },
+  subtitle: {
+    color: '#ffffff',
+    fontSize: 16,
+    fontWeight: '600',
+    textAlign: 'center',
+  },
+  spinner: {
+    marginTop: 28,
   },
 });

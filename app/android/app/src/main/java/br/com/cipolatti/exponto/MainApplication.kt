@@ -1,4 +1,4 @@
-package com.anonymous.controleponto
+package br.com.cipolatti.exponto
 
 import android.app.Application
 import android.content.res.Configuration

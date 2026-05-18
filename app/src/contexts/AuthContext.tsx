@@ -2,7 +2,7 @@ import React, { createContext, useContext, useState, useEffect, ReactNode } from
 import { Alert } from 'react-native';
 import { useRouter } from 'expo-router';
 import { api, getApiErrorMessage, resetUnauthorizedSessionNotification } from '../services/api';
-import { clearAllCache } from '../services/offlineStorage';
+import { clearAllCache, purgeOfflineRetentionData } from '../services/offlineStorage';
 import {
   clearStoredAuth,
   getStoredAuthToken,
@@ -13,6 +13,9 @@ import {
 
 interface User {
   id: string;
+  owner_id?: string;
+  master_user_id?: string | null;
+  integrante_vinculado_id?: string | null;
   nome: string;
   email: string;
   must_change_password: boolean;
@@ -71,6 +74,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setToken(storedToken);
         setUser(JSON.parse(storedUser));
         api.defaults.headers.common['Authorization'] = `Bearer ${storedToken}`;
+        await purgeOfflineRetentionData();
       }
     } catch (error) {
       console.error('Error loading auth:', error);
@@ -105,6 +109,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (current_device_was_blocked || previous_device_blocked) {
         await clearAllCache();
       }
+
+      await purgeOfflineRetentionData();
 
       await setStoredAuth(access_token, userData);
 

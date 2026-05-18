@@ -1,4 +1,4 @@
-package com.anonymous.controleponto
+package br.com.cipolatti.exponto
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule

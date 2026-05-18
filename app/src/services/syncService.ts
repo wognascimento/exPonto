@@ -21,6 +21,9 @@ import {
   isOnline,
   CachedIntegrante,
   RemoteApontamentosCacheResult,
+  getCachedFuncoes,
+  getApontamentosHistorico,
+  setSystemSettings,
 } from './offlineStorage';
 
 export interface SyncResult {
@@ -36,7 +39,16 @@ export interface ManualSyncResult {
 }
 
 function hasBiometricPayload(payload: any): boolean {
-  return Boolean(payload?.biometria_facial || (payload?.face_encoding?.length || 0) > 0);
+  return (payload?.face_encoding?.length || 0) > 0;
+}
+
+function sanitizeIntegrantePayload(payload: any) {
+  if (!payload) return payload;
+
+  return {
+    ...payload,
+    biometria_facial: null,
+  };
 }
 
 async function reapplySyncedBiometricUpdates(details: any[]): Promise<void> {
@@ -55,7 +67,7 @@ async function reapplySyncedBiometricUpdates(details: any[]): Promise<void> {
     const current = cached.find((integrante) => integrante.id === detail.integrante_id) || {};
     await upsertCachedIntegrante({
       ...current,
-      ...detail.payload,
+      ...sanitizeIntegrantePayload(detail.payload),
       id: detail.integrante_id,
       ativo: (current as any).ativo !== false,
       updated_at: new Date().toISOString(),
@@ -75,13 +87,58 @@ function unauthorizedMessage(): string {
   return 'Sessao expirada ou dispositivo sem autorizacao. FaÃ§a login novamente e tente sincronizar.';
 }
 
+async function ensureClientesCachePopulated(apiRows: any[]): Promise<void> {
+  if (!Array.isArray(apiRows) || apiRows.length === 0) return;
+  const cached = await getCachedClientes();
+  if (cached.length === 0) {
+    throw new Error('A API retornou clientes, mas o cache local permaneceu vazio.');
+  }
+}
+
+async function ensureFuncoesCachePopulated(apiRows: any[]): Promise<void> {
+  if (!Array.isArray(apiRows) || apiRows.length === 0) return;
+  const cached = await getCachedFuncoes();
+  if (cached.length === 0) {
+    throw new Error('A API retornou funcoes, mas o cache local permaneceu vazio.');
+  }
+}
+
+async function ensureIntegrantesCachePopulated(apiRows: any[]): Promise<void> {
+  if (!Array.isArray(apiRows) || apiRows.length === 0) return;
+  const cached = await getCachedIntegrantes();
+  if (cached.length === 0) {
+    throw new Error('A API retornou integrantes, mas o cache local permaneceu vazio.');
+  }
+}
+
+async function ensureApontamentosCachePopulated(apiRows: any[]): Promise<void> {
+  if (!Array.isArray(apiRows) || apiRows.length === 0) return;
+
+  const sampleClienteIds = Array.from(
+    new Set(apiRows.map((item) => String(item?.cliente_id || '')).filter(Boolean))
+  ).slice(0, 5);
+
+  let totalLocal = 0;
+  for (const clienteId of sampleClienteIds) {
+    const cached = await getApontamentosHistorico(clienteId);
+    totalLocal += cached.length;
+    if (totalLocal > 0) break;
+  }
+
+  if (totalLocal === 0) {
+    throw new Error('A API retornou apontamentos, mas o cache local permaneceu vazio.');
+  }
+}
+
 export async function refreshClientesCache(): Promise<boolean> {
   try {
     const online = await isOnline();
     if (!online) return false;
 
     const clientesRes = await api.get('/clientes');
-    await cacheClientes(clientesRes.data);
+    const clientesData = Array.isArray(clientesRes.data) ? clientesRes.data : [];
+    await cacheClientes(clientesData);
+    await ensureClientesCachePopulated(clientesData);
     const ajustesRes = await api.get('/solicitacoes-ajuste/minhas').catch(() => null);
     const ajustes = ajustesRes?.data || [];
     if (Array.isArray(ajustes) && ajustes.length > 0) {
@@ -143,7 +200,9 @@ export async function refreshFuncoesCache(): Promise<boolean> {
     if (!online) return false;
 
     const funcoesRes = await api.get('/funcoes');
-    await cacheFuncoes(funcoesRes.data);
+    const funcoesData = Array.isArray(funcoesRes.data) ? funcoesRes.data : [];
+    await cacheFuncoes(funcoesData);
+    await ensureFuncoesCachePopulated(funcoesData);
     await setLastSync(new Date());
     return true;
   } catch (error) {
@@ -163,15 +222,36 @@ export async function refreshIntegrantesCache(): Promise<boolean> {
       api.get('/integrantes/face-encodings').catch(() => null),
     ]);
 
-    await cacheIntegrantes(integrantesRes.data);
+    const integrantesData = Array.isArray(integrantesRes.data)
+      ? integrantesRes.data.map((item: any) => sanitizeIntegrantePayload(item))
+      : [];
+    await cacheIntegrantes(integrantesData);
+    await ensureIntegrantesCachePopulated(integrantesData);
     if (faceRes?.data?.integrantes) {
-      await cacheFaceEncodings(faceRes.data.integrantes as CachedIntegrante[]);
+      await cacheFaceEncodings(
+        (faceRes.data.integrantes as CachedIntegrante[]).map((item) => sanitizeIntegrantePayload(item))
+      );
     }
 
     await setLastSync(new Date());
     return true;
   } catch (error) {
     console.error('Error refreshing integrantes cache:', error);
+    if (isApiConnectionError(error)) throw error;
+    return false;
+  }
+}
+
+export async function refreshSystemSettings(): Promise<boolean> {
+  try {
+    const online = await isOnline();
+    if (!online) return false;
+
+    const response = await api.get('/configuracoes-sistema');
+    await setSystemSettings(response.data || {});
+    return true;
+  } catch (error) {
+    console.error('Error refreshing system settings:', error);
     if (isApiConnectionError(error)) throw error;
     return false;
   }
@@ -191,6 +271,7 @@ export async function refreshApontamentosCache(): Promise<RemoteApontamentosCach
         ? apontamentosRes.data
         : [];
     const result = await cacheRemoteApontamentos(apontamentos);
+    await ensureApontamentosCachePopulated(apontamentos);
     await setLastSync(new Date());
     return {
       ...result,
@@ -200,8 +281,7 @@ export async function refreshApontamentosCache(): Promise<RemoteApontamentosCach
     };
   } catch (error) {
     console.error('Error refreshing apontamentos cache:', error);
-    if (isApiConnectionError(error)) throw error;
-    return EMPTY_REMOTE_APONTAMENTOS_RESULT;
+    throw error;
   }
 }
 
@@ -230,13 +310,14 @@ export async function syncPendingApontamentos(): Promise<SyncResult> {
       id_integrante: item.integrante_id,
       tipo: item.tipo,
       geolocalizacao: item.geolocalizacao,
-      biometria_facial: item.biometria_facial,
+      biometria_facial: item.offline_face_verified ? null : item.biometria_facial,
       timestamp: item.timestamp,
       liveness_verified: item.liveness_verified,
       offline_face_verified: item.offline_face_verified,
       offline_device_biometric_verified: item.offline_device_biometric_verified,
       localizacao_status: item.localizacao_status,
       solicitacao_ajuste_id: item.solicitacao_ajuste_id,
+      cronograma_justificativa: item.cronograma_justificativa,
     }));
 
     const response = await api.post('/sync/apontamentos', {
@@ -246,7 +327,16 @@ export async function syncPendingApontamentos(): Promise<SyncResult> {
     if (response.data?.results) {
       for (const r of response.data.results) {
         if (r.status === 'success') {
-          await markApontamentoSynced(r.offline_id);
+          await markApontamentoSynced(r.offline_id, {
+            server_id: r.server_id,
+            cronograma_fase_sigla: r.cronograma_fase_sigla || null,
+            dia_extra: r.dia_extra === true,
+            funcao_extra: r.funcao_extra === true,
+            cronograma_status: r.cronograma_status || 'aprovado',
+            cronograma_excecao_id: r.cronograma_excecao_id || null,
+            manutencao_status: r.manutencao_status || 'aprovado',
+            manutencao_excecao_id: r.manutencao_excecao_id || null,
+          });
           result.totalSynced++;
         } else {
           result.totalErrors++;
@@ -274,6 +364,7 @@ export async function syncPendingApontamentos(): Promise<SyncResult> {
 export async function syncClientes(): Promise<ManualSyncResult> {
   try {
     const cacheRefreshed = await refreshClientesCache();
+    await refreshSystemSettings().catch(() => false);
     return {
       syncResult: { totalSynced: 0, totalErrors: 0, details: [] },
       cacheRefreshed,
@@ -412,7 +503,7 @@ export async function syncPendingIntegrantes(): Promise<SyncResult> {
               cpf: cached.cpf,
               nome: cached.nome,
               funcao_id: cached.funcao_id,
-              biometria_facial: change.payload?.biometria_facial ?? cached.biometria_facial,
+              biometria_facial: null,
               face_encoding: change.payload?.face_encoding ?? cached.face_encoding,
             };
 
@@ -501,6 +592,7 @@ export async function syncIntegrantesEApontamentos(): Promise<ManualSyncResult> 
   try {
     cacheRefreshed = await refreshIntegrantesCache();
     remoteApontamentos = await refreshApontamentosCache();
+    await refreshSystemSettings().catch(() => false);
   } catch (error) {
     cacheMessage = syncErrorMessage(error, 'Integrantes e apontamentos nao foram atualizados.');
     syncResult.totalErrors++;

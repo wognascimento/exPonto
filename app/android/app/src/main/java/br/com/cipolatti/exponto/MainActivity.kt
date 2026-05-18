@@ -1,4 +1,4 @@
-package com.anonymous.controleponto
+package br.com.cipolatti.exponto
 import expo.modules.splashscreen.SplashScreenManager
 
 import android.os.Build

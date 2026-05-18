@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import NetInfo from '@react-native-community/netinfo';
+import { Platform } from 'react-native';
+import * as SecureStore from 'expo-secure-store';
 import * as SQLite from 'expo-sqlite';
 
 const LEGACY_KEYS = [
@@ -13,6 +15,37 @@ const LEGACY_KEYS = [
 
 let dbPromise: Promise<SQLite.SQLiteDatabase> | null = null;
 const MIN_FACE_ENCODING_SIZE = 16;
+const OFFLINE_DB_NAME = 'ponto_offline_secure.db';
+const LEGACY_OFFLINE_DB_NAME = 'ponto_offline.db';
+const OFFLINE_DB_KEY = 'offline_db_encryption_key';
+const SYNCED_HISTORY_RETENTION_DAYS = 120;
+const SYNCED_REQUEST_RETENTION_DAYS = 60;
+const SYNCED_CHANGE_RETENTION_DAYS = 30;
+const APP_TABLES = [
+  'clientes',
+  'integrantes',
+  'funcoes',
+  'face_embeddings',
+  'apontamentos_pendentes',
+  'apontamentos_historico',
+  'solicitacoes_ajuste_pendentes',
+  'solicitacoes_ajuste_batida_pendentes',
+  'integrantes_pendentes',
+  'sync_metadata',
+  'device_state',
+];
+const APP_DATA_TABLES = [
+  'clientes',
+  'integrantes',
+  'funcoes',
+  'face_embeddings',
+  'apontamentos_pendentes',
+  'apontamentos_historico',
+  'solicitacoes_ajuste_pendentes',
+  'solicitacoes_ajuste_batida_pendentes',
+  'integrantes_pendentes',
+  'device_state',
+];
 
 export interface OfflineApontamento {
   id: string;
@@ -30,6 +63,15 @@ export interface OfflineApontamento {
   offline_device_biometric_verified: boolean;
   localizacao_status?: 'aprovado' | 'pendente_aprovacao' | 'recusado';
   solicitacao_ajuste_id?: string | null;
+  cronograma_fase_id?: string | null;
+  cronograma_fase_sigla?: string | null;
+  dia_extra?: boolean;
+  funcao_extra?: boolean;
+  cronograma_status?: 'aprovado' | 'pendente_aprovacao' | 'recusado';
+  cronograma_excecao_id?: string | null;
+  cronograma_justificativa?: string | null;
+  manutencao_status?: 'aprovado' | 'pendente_aprovacao' | 'recusado';
+  manutencao_excecao_id?: string | null;
 }
 
 export interface CachedIntegrante {
@@ -85,9 +127,162 @@ export interface RemoteApontamentosCacheResult {
   userEmail?: string;
 }
 
+export interface SystemSettings {
+  batida_impar_limite_hora: number;
+}
+
+const DEFAULT_SYSTEM_SETTINGS: SystemSettings = {
+  batida_impar_limite_hora: 10,
+};
+
+function normalizeSystemSettings(settings?: Partial<SystemSettings> | null): SystemSettings {
+  const hour = Number(settings?.batida_impar_limite_hora);
+  return {
+    batida_impar_limite_hora: Number.isFinite(hour) ? Math.min(23, Math.max(0, Math.round(hour))) : 10,
+  };
+}
+
+function sanitizeIntegranteForOffline<T extends { biometria_facial?: string | null; face_encoding?: number[] | null }>(
+  integrante: T
+): T {
+  return {
+    ...integrante,
+    biometria_facial: null,
+  };
+}
+
+function isEncryptedOfflineDatabaseSupported(): boolean {
+  return Platform.OS !== 'web';
+}
+
+function getRandomHex(byteCount: number): string {
+  const bytes = new Uint8Array(byteCount);
+  const cryptoApi = (globalThis as { crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array } }).crypto;
+
+  if (cryptoApi?.getRandomValues) {
+    cryptoApi.getRandomValues(bytes);
+  } else {
+    for (let index = 0; index < bytes.length; index += 1) {
+      bytes[index] = Math.floor(Math.random() * 256);
+    }
+  }
+
+  return Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function escapeSqlString(value: string): string {
+  return value.replace(/'/g, "''");
+}
+
+function getDatabasePath(databaseName: string): string {
+  const directory = SQLite.defaultDatabaseDirectory.replace(/\/+$/, '');
+  return `${directory}/${databaseName.replace(/^\/+/, '')}`;
+}
+
+function isoDaysAgo(days: number): string {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString();
+}
+
+async function getOrCreateOfflineDatabaseKey(): Promise<string> {
+  const existing = await SecureStore.getItemAsync(OFFLINE_DB_KEY);
+  if (existing) {
+    return existing;
+  }
+
+  const created = getRandomHex(32);
+  await SecureStore.setItemAsync(OFFLINE_DB_KEY, created, {
+    keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
+  });
+  return created;
+}
+
+async function applyOfflineDatabaseKey(db: SQLite.SQLiteDatabase, keyHex: string): Promise<void> {
+  await db.execAsync(`PRAGMA key = "x'${keyHex}'";`);
+}
+
+async function getExistingAppTableCount(db: SQLite.SQLiteDatabase): Promise<number> {
+  const placeholders = APP_TABLES.map(() => '?').join(', ');
+  const row = await db.getFirstAsync<{ count: number }>(
+    `SELECT COUNT(*) AS count
+       FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN (${placeholders})`,
+    ...APP_TABLES
+  );
+  return Number(row?.count ?? 0);
+}
+
+async function getExistingAppDataCount(db: SQLite.SQLiteDatabase): Promise<number> {
+  const existingTables = await db.getAllAsync<{ name: string }>(
+    `SELECT name
+       FROM sqlite_master
+      WHERE type = 'table'
+        AND name IN (${APP_DATA_TABLES.map(() => '?').join(', ')})`,
+    ...APP_DATA_TABLES
+  );
+
+  let totalRows = 0;
+  for (const table of existingTables) {
+    const row = await db.getFirstAsync<{ count: number }>(`SELECT COUNT(*) AS count FROM ${table.name}`);
+    totalRows += Number(row?.count ?? 0);
+  }
+
+  return totalRows;
+}
+
+async function openEncryptedOfflineDatabase(keyHex: string): Promise<SQLite.SQLiteDatabase> {
+  const db = await SQLite.openDatabaseAsync(OFFLINE_DB_NAME);
+  await applyOfflineDatabaseKey(db, keyHex);
+  return db;
+}
+
+async function migrateLegacyOfflineDatabaseIfNeeded(keyHex: string): Promise<SQLite.SQLiteDatabase> {
+  const encryptedDb = await openEncryptedOfflineDatabase(keyHex);
+  const encryptedTableCount = await getExistingAppTableCount(encryptedDb);
+  const legacyDb = await SQLite.openDatabaseAsync(LEGACY_OFFLINE_DB_NAME);
+  const legacyTableCount = await getExistingAppTableCount(legacyDb);
+
+  const encryptedDataCount = encryptedTableCount > 0 ? await getExistingAppDataCount(encryptedDb) : 0;
+  const legacyDataCount = legacyTableCount > 0 ? await getExistingAppDataCount(legacyDb) : 0;
+
+  if (encryptedDataCount > 0 || legacyDataCount === 0) {
+    await legacyDb.closeAsync();
+    return encryptedDb;
+  }
+
+  await encryptedDb.closeAsync();
+
+  const encryptedDbPath = escapeSqlString(getDatabasePath(OFFLINE_DB_NAME));
+  try {
+    await legacyDb.execAsync(`
+      ATTACH DATABASE '${encryptedDbPath}' AS encrypted KEY "x'${keyHex}'";
+      SELECT sqlcipher_export('encrypted');
+      DETACH DATABASE encrypted;
+    `);
+    const migratedDb = await openEncryptedOfflineDatabase(keyHex);
+    const migratedTableCount = await getExistingAppTableCount(migratedDb);
+    const migratedDataCount = migratedTableCount > 0 ? await getExistingAppDataCount(migratedDb) : 0;
+    if (migratedDataCount === 0 && legacyDataCount > 0) {
+      await migratedDb.closeAsync();
+      throw new Error('Falha ao migrar o banco offline para a base criptografada.');
+    }
+
+    await SQLite.deleteDatabaseAsync(LEGACY_OFFLINE_DB_NAME);
+    await legacyDb.closeAsync();
+    return migratedDb;
+  } catch (error) {
+    console.warn('Falha ao migrar base offline criptografada. Mantendo a base legado ativa temporariamente.', error);
+    return legacyDb;
+  }
+}
+
 async function getDb(): Promise<SQLite.SQLiteDatabase> {
   if (!dbPromise) {
-    dbPromise = SQLite.openDatabaseAsync('ponto_offline.db');
+    dbPromise = isEncryptedOfflineDatabaseSupported()
+      ? getOrCreateOfflineDatabaseKey().then(migrateLegacyOfflineDatabaseIfNeeded)
+      : SQLite.openDatabaseAsync(LEGACY_OFFLINE_DB_NAME);
   }
 
   const db = await dbPromise;
@@ -186,6 +381,24 @@ function itemTimestamp(item: any): number {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
+function mergeIntegranteWithFaceEncoding<T extends { face_encoding?: number[] | null }>(
+  integrante: T,
+  facePayload?: { face_encoding?: number[] | null } | null
+): T {
+  if ((integrante.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE) {
+    return integrante;
+  }
+
+  if ((facePayload?.face_encoding?.length || 0) < MIN_FACE_ENCODING_SIZE) {
+    return integrante;
+  }
+
+  return {
+    ...integrante,
+    face_encoding: facePayload?.face_encoding ?? null,
+  };
+}
+
 export async function cacheIntegrantes(data: any[]): Promise<void> {
   try {
     const db = await getDb();
@@ -200,7 +413,13 @@ export async function cacheIntegrantes(data: any[]): Promise<void> {
       const existingRows = await db.getAllAsync<{ id: string; payload: string; ativo: number; updated_at: string | null }>(
         'SELECT id, payload, ativo, updated_at FROM integrantes'
       );
+      const faceRows = await db.getAllAsync<{ integrante_id: string; payload: string }>(
+        'SELECT integrante_id, payload FROM face_embeddings WHERE ativo = 1'
+      );
       const existingById = new Map(existingRows.map((row) => [row.id, row]));
+      const faceById = new Map(
+        faceRows.map((row) => [row.integrante_id, row.payload ? JSON.parse(row.payload) : null])
+      );
       const localRows = existingRows.filter((row) => pendingIds.has(row.id));
 
       await db.runAsync('DELETE FROM integrantes');
@@ -217,11 +436,14 @@ export async function cacheIntegrantes(data: any[]): Promise<void> {
           (
             pendingIds.has(item.id) ||
             (localPayload.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE ||
-            Boolean(localPayload.biometria_facial)
+            false
           );
-        const payload = shouldKeepLocal
+        const mergedPayload = shouldKeepLocal
           ? { ...item, ...localPayload, funcao_nome: item.funcao_nome ?? localPayload.funcao_nome }
           : item;
+        const payload = sanitizeIntegranteForOffline(
+          mergeIntegranteWithFaceEncoding(mergedPayload, faceById.get(mergedPayload.id))
+        );
 
         await db.runAsync(
           'INSERT OR REPLACE INTO integrantes (id, payload, ativo, updated_at) VALUES (?, ?, ?, ?)',
@@ -253,25 +475,26 @@ export async function cacheIntegrantes(data: any[]): Promise<void> {
 export async function upsertCachedIntegrante(item: any): Promise<void> {
   try {
     const db = await getDb();
+    const payload = sanitizeIntegranteForOffline(item);
     await db.runAsync(
       'INSERT OR REPLACE INTO integrantes (id, payload, ativo, updated_at) VALUES (?, ?, ?, ?)',
-      item.id,
-      JSON.stringify(item),
-      item.ativo === false ? 0 : 1,
-      item.updated_at || item.created_at || new Date().toISOString()
+      payload.id,
+      JSON.stringify(payload),
+      payload.ativo === false ? 0 : 1,
+      payload.updated_at || payload.created_at || new Date().toISOString()
     );
 
-    if ((item.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE && item.ativo !== false) {
+    if ((payload.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE && payload.ativo !== false) {
       await db.runAsync(
         'INSERT OR REPLACE INTO face_embeddings (integrante_id, payload, embedding, ativo, updated_at) VALUES (?, ?, ?, ?, ?)',
-        item.id,
-        JSON.stringify(item),
-        JSON.stringify(item.face_encoding),
+        payload.id,
+        JSON.stringify(payload),
+        JSON.stringify(payload.face_encoding),
         1,
-        item.updated_at || item.created_at || new Date().toISOString()
+        payload.updated_at || payload.created_at || new Date().toISOString()
       );
     } else {
-      await db.runAsync('DELETE FROM face_embeddings WHERE integrante_id = ?', item.id);
+      await db.runAsync('DELETE FROM face_embeddings WHERE integrante_id = ?', payload.id);
     }
   } catch (e) {
     console.error('Error upserting cached integrante:', e);
@@ -356,8 +579,18 @@ export async function clearSyncedIntegranteChanges(): Promise<void> {
 export async function getCachedIntegrantes(): Promise<any[]> {
   try {
     const db = await getDb();
-    const rows = await db.getAllAsync<{ payload: string }>('SELECT payload FROM integrantes ORDER BY json_extract(payload, "$.nome")');
-    return parsePayload(rows);
+    const [rows, faceRows] = await Promise.all([
+      db.getAllAsync<{ payload: string }>('SELECT payload FROM integrantes ORDER BY json_extract(payload, "$.nome")'),
+      db.getAllAsync<{ integrante_id: string; payload: string }>(
+        'SELECT integrante_id, payload FROM face_embeddings WHERE ativo = 1'
+      ),
+    ]);
+    const faceById = new Map(
+      faceRows.map((row) => [row.integrante_id, row.payload ? JSON.parse(row.payload) : null])
+    );
+    return parsePayload(rows).map((integrante: any) =>
+      mergeIntegranteWithFaceEncoding(integrante, faceById.get(integrante.id))
+    );
   } catch (e) {
     console.error('Error reading cached integrantes:', e);
     return [];
@@ -598,14 +831,20 @@ export async function getCachedFuncoes(): Promise<any[]> {
 export async function cacheFaceEncodings(integrantes: CachedIntegrante[]): Promise<void> {
   try {
     const db = await getDb();
-    const withFaces = integrantes.filter((i) => (i.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE && i.ativo);
+    const withFaces = integrantes
+      .map((integrante) => sanitizeIntegranteForOffline(integrante))
+      .filter((i) => (i.face_encoding?.length || 0) >= MIN_FACE_ENCODING_SIZE && i.ativo);
     await db.withTransactionAsync(async () => {
       const existingRows = await db.getAllAsync<{
         integrante_id: string;
         payload: string;
         updated_at: string | null;
       }>('SELECT integrante_id, payload, updated_at FROM face_embeddings WHERE ativo = 1');
+      const integranteRows = await db.getAllAsync<{ id: string; payload: string; ativo: number }>(
+        'SELECT id, payload, ativo FROM integrantes'
+      );
       const existingById = new Map(existingRows.map((row) => [row.integrante_id, row]));
+      const integranteById = new Map(integranteRows.map((row) => [row.id, row]));
 
       for (const item of withFaces) {
         const existing = existingById.get(item.id);
@@ -622,6 +861,20 @@ export async function cacheFaceEncodings(integrantes: CachedIntegrante[]): Promi
           item.ativo === false ? 0 : 1,
           (item as any).updated_at || (item as any).created_at || new Date().toISOString()
         );
+
+        const integranteRow = integranteById.get(item.id);
+        if (integranteRow?.payload) {
+          const integrantePayload = sanitizeIntegranteForOffline(
+            mergeIntegranteWithFaceEncoding(JSON.parse(integranteRow.payload), item)
+          );
+          await db.runAsync(
+            'INSERT OR REPLACE INTO integrantes (id, payload, ativo, updated_at) VALUES (?, ?, ?, ?)',
+            integrantePayload.id,
+            JSON.stringify(integrantePayload),
+            integrantePayload.ativo === false ? 0 : 1,
+            (integrantePayload as any).updated_at || (integrantePayload as any).created_at || new Date().toISOString()
+          );
+        }
       }
     });
   } catch (e) {
@@ -700,6 +953,15 @@ function toOfflineApontamentoFromApi(item: any): OfflineApontamento {
     offline_device_biometric_verified: biometriaVerificada,
     localizacao_status: item.localizacao_status || 'aprovado',
     solicitacao_ajuste_id: item.solicitacao_ajuste_id || null,
+    cronograma_fase_id: item.cronograma_fase_id || null,
+    cronograma_fase_sigla: item.cronograma_fase_sigla || null,
+    dia_extra: item.dia_extra === true,
+    funcao_extra: item.funcao_extra === true,
+    cronograma_status: item.cronograma_status || 'aprovado',
+    cronograma_excecao_id: item.cronograma_excecao_id || null,
+    cronograma_justificativa: item.cronograma_justificativa || null,
+    manutencao_status: item.manutencao_status || 'aprovado',
+    manutencao_excecao_id: item.manutencao_excecao_id || null,
   };
 }
 
@@ -711,36 +973,31 @@ function sameApontamento(a: OfflineApontamento, b: OfflineApontamento): boolean 
 }
 
 export async function cacheRemoteApontamentos(data: any[]): Promise<RemoteApontamentosCacheResult> {
-  try {
-    const db = await getDb();
-    let inserted = 0;
-    let ignored = 0;
-    await db.withTransactionAsync(async () => {
-      const existingRows = await db.getAllAsync<{ payload: string }>('SELECT payload FROM apontamentos_historico');
-      const existing = parsePayload<OfflineApontamento>(existingRows);
+  const db = await getDb();
+  let inserted = 0;
+  let ignored = 0;
+  await db.withTransactionAsync(async () => {
+    const existingRows = await db.getAllAsync<{ payload: string }>('SELECT payload FROM apontamentos_historico');
+    const existing = parsePayload<OfflineApontamento>(existingRows);
 
-      for (const item of data) {
-        if (!item?.id || !item?.cliente_id || !item?.integrante_id || !item?.tipo || !item?.timestamp) {
-          ignored++;
-          continue;
-        }
-
-        const apontamento = toOfflineApontamentoFromApi(item);
-        if (existing.some((row) => row.id === apontamento.id || sameApontamento(row, apontamento))) {
-          ignored++;
-          continue;
-        }
-
-        await upsertApontamentoHistorico(db, apontamento);
-        existing.push(apontamento);
-        inserted++;
+    for (const item of data) {
+      if (!item?.id || !item?.cliente_id || !item?.integrante_id || !item?.tipo || !item?.timestamp) {
+        ignored++;
+        continue;
       }
-    });
-    return { received: data.length, inserted, ignored };
-  } catch (e) {
-    console.error('Error caching remote apontamentos:', e);
-    return { received: data.length, inserted: 0, ignored: data.length };
-  }
+
+      const apontamento = toOfflineApontamentoFromApi(item);
+      if (existing.some((row) => row.id === apontamento.id || sameApontamento(row, apontamento))) {
+        ignored++;
+        continue;
+      }
+
+      await upsertApontamentoHistorico(db, apontamento);
+      existing.push(apontamento);
+      inserted++;
+    }
+  });
+  return { received: data.length, inserted, ignored };
 }
 
 export async function getApontamentosHistorico(clienteId: string, dataInicio?: string, dataFim?: string): Promise<OfflineApontamento[]> {
@@ -795,10 +1052,15 @@ export async function clearSyncedApontamentos(): Promise<void> {
   }
 }
 
-export async function markApontamentoSynced(id: string): Promise<void> {
+export async function markApontamentoSynced(id: string, serverData?: Partial<OfflineApontamento> & { server_id?: string | null }): Promise<void> {
   try {
     const existing = (await getPendingApontamentos()).find((item) => item.id === id);
-    const updated = existing ? { ...existing, synced: true } : null;
+    const updated = existing ? {
+      ...existing,
+      ...serverData,
+      id: serverData?.server_id || existing.id,
+      synced: true,
+    } : null;
     const db = await getDb();
     await db.runAsync(
       'UPDATE apontamentos_pendentes SET synced = 1, payload = COALESCE(?, payload) WHERE id = ?',
@@ -871,6 +1133,35 @@ export async function setLastSync(date: Date): Promise<void> {
   }
 }
 
+export async function setSystemSettings(settings: Partial<SystemSettings>): Promise<void> {
+  try {
+    const db = await getDb();
+    const normalized = normalizeSystemSettings(settings);
+    await db.runAsync(
+      'INSERT OR REPLACE INTO sync_metadata (key, value) VALUES (?, ?)',
+      'system_settings',
+      JSON.stringify(normalized)
+    );
+  } catch (e) {
+    console.error('Error saving system settings:', e);
+  }
+}
+
+export async function getSystemSettings(): Promise<SystemSettings> {
+  try {
+    const db = await getDb();
+    const row = await db.getFirstAsync<{ value: string }>(
+      'SELECT value FROM sync_metadata WHERE key = ?',
+      'system_settings'
+    );
+    if (!row?.value) return DEFAULT_SYSTEM_SETTINGS;
+    return normalizeSystemSettings(JSON.parse(row.value));
+  } catch (e) {
+    console.error('Error reading system settings:', e);
+    return DEFAULT_SYSTEM_SETTINGS;
+  }
+}
+
 export async function getLastSync(): Promise<Date | null> {
   try {
     const db = await getDb();
@@ -903,11 +1194,46 @@ export async function clearAllCache(): Promise<void> {
       DELETE FROM apontamentos_historico;
       DELETE FROM integrantes_pendentes;
       DELETE FROM solicitacoes_ajuste_pendentes;
+      DELETE FROM solicitacoes_ajuste_batida_pendentes;
       DELETE FROM sync_metadata;
       DELETE FROM device_state;
     `);
     await AsyncStorage.multiRemove(LEGACY_KEYS);
   } catch (e) {
     console.error('Error clearing cache:', e);
+  }
+}
+
+export async function purgeOfflineRetentionData(): Promise<void> {
+  try {
+    const db = await getDb();
+    const syncedHistoryCutoff = isoDaysAgo(SYNCED_HISTORY_RETENTION_DAYS);
+    const syncedRequestCutoff = isoDaysAgo(SYNCED_REQUEST_RETENTION_DAYS);
+    const syncedChangeCutoff = isoDaysAgo(SYNCED_CHANGE_RETENTION_DAYS);
+
+    await db.withTransactionAsync(async () => {
+      await db.runAsync(
+        'DELETE FROM apontamentos_historico WHERE synced = 1 AND timestamp < ?',
+        syncedHistoryCutoff
+      );
+      await db.runAsync(
+        'DELETE FROM apontamentos_pendentes WHERE synced = 1 AND timestamp < ?',
+        syncedHistoryCutoff
+      );
+      await db.runAsync(
+        'DELETE FROM solicitacoes_ajuste_pendentes WHERE synced = 1 AND created_at < ?',
+        syncedRequestCutoff
+      );
+      await db.runAsync(
+        'DELETE FROM solicitacoes_ajuste_batida_pendentes WHERE synced = 1 AND created_at < ?',
+        syncedRequestCutoff
+      );
+      await db.runAsync(
+        'DELETE FROM integrantes_pendentes WHERE synced = 1 AND created_at < ?',
+        syncedChangeCutoff
+      );
+    });
+  } catch (e) {
+    console.error('Error purging offline retention data:', e);
   }
 }

@@ -26,6 +26,8 @@ import {
 } from '../../src/services/offlineStorage';
 import { createOfflineFaceEncoding } from '../../src/services/offlineFaceRecognition';
 import { SyncPanel } from '../../src/components/SyncPanel';
+import { refreshFuncoesCache, refreshIntegrantesCache } from '../../src/services/syncService';
+import { useAuth } from '../../src/contexts/AuthContext';
 
 interface Funcao {
   id: string;
@@ -44,28 +46,34 @@ interface Integrante {
 }
 
 export default function IntegrantesScreen() {
+  const { user } = useAuth();
   const [permission, requestPermission] = useCameraPermissions();
   const [integrantes, setIntegrantes] = useState<Integrante[]>([]);
   const [funcoes, setFuncoes] = useState<Funcao[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [modalVisible, setModalVisible] = useState(false);
+  const [linkedModalVisible, setLinkedModalVisible] = useState(false);
   const [cameraModalVisible, setCameraModalVisible] = useState(false);
   const [selectedIntegrante, setSelectedIntegrante] = useState<Integrante | null>(null);
   const [cameraRef, setCameraRef] = useState<any>(null);
   const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
 
   const hasBiometria = (integrante: Integrante) =>
-    Boolean(integrante.biometria_facial || (integrante.face_encoding?.length || 0) > 0);
+    (integrante.face_encoding?.length || 0) > 0;
   const [syncInfoVersion, setSyncInfoVersion] = useState(0);
   const [pendingApontamentosCount, setPendingApontamentosCount] = useState(0);
   const [pendingLocationApontamentosCount, setPendingLocationApontamentosCount] = useState(0);
+  const isLinkedUser = Boolean(user?.master_user_id);
   
   // Form state
   const [nome, setNome] = useState('');
   const [cpf, setCpf] = useState('');
   const [funcaoId, setFuncaoId] = useState('');
   const [saving, setSaving] = useState(false);
+  const [linkedEmail, setLinkedEmail] = useState('');
+  const [linkedName, setLinkedName] = useState('');
+  const [savingLinkedUser, setSavingLinkedUser] = useState(false);
 
   useEffect(() => {
     fetchData();
@@ -73,10 +81,23 @@ export default function IntegrantesScreen() {
 
   const fetchData = async () => {
     try {
-      const [integrantesCache, funcoesCache] = await Promise.all([
+      let [integrantesCache, funcoesCache] = await Promise.all([
         getCachedIntegrantes(),
         getCachedFuncoes(),
       ]);
+
+      if (integrantesCache.length === 0 || funcoesCache.length === 0) {
+        await Promise.all([
+          integrantesCache.length === 0 ? refreshIntegrantesCache().catch(() => false) : Promise.resolve(false),
+          funcoesCache.length === 0 ? refreshFuncoesCache().catch(() => false) : Promise.resolve(false),
+        ]);
+
+        [integrantesCache, funcoesCache] = await Promise.all([
+          getCachedIntegrantes(),
+          getCachedFuncoes(),
+        ]);
+      }
+
       const pendingApontamentos = await getPendingApontamentos();
       setIntegrantes(integrantesCache.filter((integrante) => integrante.ativo !== false));
       setFuncoes(funcoesCache);
@@ -111,6 +132,11 @@ export default function IntegrantesScreen() {
   };
 
   const openModal = (integrante?: Integrante) => {
+    if (isLinkedUser) {
+      Alert.alert('Acesso vinculado', 'Este usuario recebe os integrantes do master e nao pode alterar o cadastro.');
+      return;
+    }
+
     if (integrante) {
       setSelectedIntegrante(integrante);
       setNome(integrante.nome);
@@ -123,6 +149,40 @@ export default function IntegrantesScreen() {
       setFuncaoId(funcoes[0]?.id || '');
     }
     setModalVisible(true);
+  };
+
+  const openLinkedModal = (integrante: Integrante) => {
+    setSelectedIntegrante(integrante);
+    setLinkedName(integrante.nome);
+    setLinkedEmail('');
+    setLinkedModalVisible(true);
+  };
+
+  const handleCreateLinkedUser = async () => {
+    if (!selectedIntegrante) return;
+    if (!linkedEmail.trim()) {
+      Alert.alert('Erro', 'Informe o email do usuario vinculado.');
+      return;
+    }
+
+    setSavingLinkedUser(true);
+    try {
+      await api.post('/usuarios-vinculados', {
+        integrante_id: selectedIntegrante.id,
+        nome: linkedName.trim() || selectedIntegrante.nome,
+        email: linkedEmail.trim(),
+      });
+
+      setLinkedModalVisible(false);
+      Alert.alert(
+        'Usuario vinculado criado',
+        'O acesso foi criado e enviado por email. Esse usuario usara os integrantes do master e os apontamentos ficarao vinculados ao master.'
+      );
+    } catch (error) {
+      Alert.alert('Erro', getApiErrorMessage(error, 'Falha ao criar usuario vinculado'));
+    } finally {
+      setSavingLinkedUser(false);
+    }
   };
 
   const handleSave = async () => {
@@ -252,7 +312,7 @@ export default function IntegrantesScreen() {
       const faceEncoding = await createOfflineFaceEncoding(photo.uri, photo.base64);
       await upsertCachedIntegrante({
         ...selectedIntegrante,
-        biometria_facial: photo.base64,
+        biometria_facial: null,
         face_encoding: faceEncoding,
         updated_at: now,
       });
@@ -260,7 +320,7 @@ export default function IntegrantesScreen() {
         id: `integrante_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`,
         integrante_id: selectedIntegrante.id,
         action: 'update',
-        payload: { biometria_facial: photo.base64, face_encoding: faceEncoding },
+        payload: { biometria_facial: null, face_encoding: faceEncoding },
         synced: false,
         created_at: now,
       });
@@ -324,9 +384,13 @@ export default function IntegrantesScreen() {
                   <Text style={styles.cardFuncao}>{integrante.funcao_nome}</Text>
                 </View>
                 <View style={styles.cardStatus}>
-                  {hasBiometria(integrante) ? (
+                  {hasBiometria(integrante) || isLinkedUser ? (
                     <View style={styles.biometriaOk}>
-                      <MaterialCommunityIcons name="face-recognition" size={24} color="#4CAF50" />
+                      <MaterialCommunityIcons
+                        name="face-recognition"
+                        size={24}
+                        color={hasBiometria(integrante) ? '#4CAF50' : '#999'}
+                      />
                     </View>
                   ) : (
                     <TouchableOpacity
@@ -337,45 +401,58 @@ export default function IntegrantesScreen() {
                       <Text style={styles.biometriaText}>Cadastrar</Text>
                     </TouchableOpacity>
                   )}
+                  {!isLinkedUser && (
+                    <TouchableOpacity
+                      style={styles.linkButton}
+                      onPress={() => openLinkedModal(integrante)}
+                    >
+                      <Ionicons name="phone-portrait-outline" size={18} color="#2E7D32" />
+                      <Text style={styles.linkButtonText}>Vincular</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
               </View>
-              <View style={styles.cardActions}>
-                <TouchableOpacity
-                  style={styles.editButton}
-                  onPress={() => openModal(integrante)}
-                >
-                  <Ionicons name="create-outline" size={20} color="#007AFF" />
-                  <Text style={styles.editButtonText}>Editar</Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.deleteButton}
-                  onPress={() => handleDelete(integrante)}
-                >
-                  <Ionicons name="trash-outline" size={20} color="#FF3B30" />
-                  <Text style={styles.deleteButtonText}>Excluir</Text>
-                </TouchableOpacity>
-                {hasBiometria(integrante) && (
+              {!isLinkedUser && (
+                <View style={styles.cardActions}>
                   <TouchableOpacity
-                    style={styles.recaptureButton}
-                    onPress={() => openCameraModal(integrante)}
+                    style={styles.editButton}
+                    onPress={() => openModal(integrante)}
                   >
-                    <Ionicons name="camera-outline" size={20} color="#FF9800" />
-                    <Text style={styles.recaptureButtonText}>Recapturar</Text>
+                    <Ionicons name="create-outline" size={20} color="#007AFF" />
+                    <Text style={styles.editButtonText}>Editar</Text>
                   </TouchableOpacity>
-                )}
-              </View>
+                  <TouchableOpacity
+                    style={styles.deleteButton}
+                    onPress={() => handleDelete(integrante)}
+                  >
+                    <Ionicons name="trash-outline" size={20} color="#FF3B30" />
+                    <Text style={styles.deleteButtonText}>Excluir</Text>
+                  </TouchableOpacity>
+                  {hasBiometria(integrante) && (
+                    <TouchableOpacity
+                      style={styles.recaptureButton}
+                      onPress={() => openCameraModal(integrante)}
+                    >
+                      <Ionicons name="camera-outline" size={20} color="#FF9800" />
+                      <Text style={styles.recaptureButtonText}>Recapturar</Text>
+                    </TouchableOpacity>
+                  )}
+                </View>
+              )}
             </View>
           ))
         )}
         <View style={styles.bottomPadding} />
       </ScrollView>
 
-      <TouchableOpacity
-        style={styles.fab}
-        onPress={() => openModal()}
-      >
-        <Ionicons name="add" size={30} color="#fff" />
-      </TouchableOpacity>
+      {!isLinkedUser && (
+        <TouchableOpacity
+          style={styles.fab}
+          onPress={() => openModal()}
+        >
+          <Ionicons name="add" size={30} color="#fff" />
+        </TouchableOpacity>
+      )}
 
       {/* Form Modal */}
       <Modal
@@ -456,6 +533,72 @@ export default function IntegrantesScreen() {
                 <ActivityIndicator color="#fff" />
               ) : (
                 <Text style={styles.saveButtonText}>Salvar</Text>
+              )}
+            </TouchableOpacity>
+          </View>
+        </View>
+      </Modal>
+
+      {/* Linked User Modal */}
+      <Modal
+        visible={linkedModalVisible}
+        animationType="slide"
+        transparent={true}
+        onRequestClose={() => setLinkedModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <Text style={styles.modalTitle}>Vincular aplicativo</Text>
+              <TouchableOpacity onPress={() => setLinkedModalVisible(false)}>
+                <Ionicons name="close" size={24} color="#333" />
+              </TouchableOpacity>
+            </View>
+
+            <Text style={styles.linkDescription}>
+              O usuario vinculado acessa os mesmos integrantes do master e envia os apontamentos para o master.
+            </Text>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Integrante</Text>
+              <TextInput
+                style={[styles.input, styles.inputDisabled]}
+                value={selectedIntegrante?.nome || ''}
+                editable={false}
+              />
+            </View>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Nome do acesso</Text>
+              <TextInput
+                style={styles.input}
+                value={linkedName}
+                onChangeText={setLinkedName}
+                placeholder="Nome do usuario vinculado"
+              />
+            </View>
+
+            <View style={styles.formGroup}>
+              <Text style={styles.label}>Email</Text>
+              <TextInput
+                style={styles.input}
+                value={linkedEmail}
+                onChangeText={setLinkedEmail}
+                placeholder="email@empresa.com.br"
+                autoCapitalize="none"
+                keyboardType="email-address"
+              />
+            </View>
+
+            <TouchableOpacity
+              style={[styles.saveButton, savingLinkedUser && styles.saveButtonDisabled]}
+              onPress={handleCreateLinkedUser}
+              disabled={savingLinkedUser}
+            >
+              {savingLinkedUser ? (
+                <ActivityIndicator color="#fff" />
+              ) : (
+                <Text style={styles.saveButtonText}>Criar acesso vinculado</Text>
               )}
             </TouchableOpacity>
           </View>
@@ -598,7 +741,9 @@ const styles = StyleSheet.create({
     marginTop: 4,
   },
   cardStatus: {
+    alignItems: 'center',
     justifyContent: 'center',
+    marginLeft: 12,
   },
   biometriaOk: {
     padding: 8,
@@ -614,6 +759,8 @@ const styles = StyleSheet.create({
   },
   cardActions: {
     flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 14,
     marginTop: 16,
     paddingTop: 16,
     borderTopWidth: 1,
@@ -622,7 +769,6 @@ const styles = StyleSheet.create({
   editButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginRight: 20,
   },
   editButtonText: {
     color: '#007AFF',
@@ -631,7 +777,6 @@ const styles = StyleSheet.create({
   deleteButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginRight: 20,
   },
   deleteButtonText: {
     color: '#FF3B30',
@@ -644,6 +789,22 @@ const styles = StyleSheet.create({
   recaptureButtonText: {
     color: '#FF9800',
     marginLeft: 4,
+  },
+  linkButton: {
+    flexDirection: 'column',
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 4,
+    borderRadius: 6,
+    backgroundColor: '#E8F5E9',
+  },
+  linkButtonText: {
+    color: '#2E7D32',
+    fontSize: 10,
+    fontWeight: '700',
+    marginTop: 2,
   },
   fab: {
     position: 'absolute',
@@ -692,6 +853,12 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: '#333',
     marginBottom: 8,
+  },
+  linkDescription: {
+    color: '#555',
+    fontSize: 14,
+    lineHeight: 20,
+    marginBottom: 16,
   },
   input: {
     backgroundColor: '#f5f5f5',

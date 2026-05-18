@@ -23,10 +23,12 @@ import {
   getCachedFuncoes,
   getCachedIntegrantes,
   addPendingLocationAdjustment,
+  getSystemSettings,
   OfflineApontamento,
   upsertCachedCliente,
 } from '../../src/services/offlineStorage';
 import { SyncPanel } from '../../src/components/SyncPanel';
+import { refreshClientesCache } from '../../src/services/syncService';
 
 interface GeoLocation {
   latitude: number;
@@ -121,6 +123,24 @@ const parseLocalDateKey = (value: string) => {
   return new Date(Number(year), Number(month) - 1, Number(day));
 };
 
+const shouldCarryOpenOddPunchToToday = (
+  data: string,
+  batidaImparLimiteHora: number,
+  referenceDate: Date = new Date()
+) => {
+  const baseDate = parseLocalDateKey(data);
+  const cutoff = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + 1,
+    batidaImparLimiteHora,
+    0,
+    0,
+    0
+  );
+  return referenceDate.getTime() <= cutoff.getTime();
+};
+
 const parsePtBrDate = (value: string) => {
   const match = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
   if (!match) return null;
@@ -181,12 +201,16 @@ const agruparApontamentosPorJornada = (apontamentos: OfflineApontamento[]) => {
   return grupos;
 };
 
-const incluirPendenciasAbertasNoDiaAtual = (grupos: Record<string, OfflineApontamento[]>) => {
+const incluirPendenciasAbertasNoDiaAtual = (
+  grupos: Record<string, OfflineApontamento[]>,
+  batidaImparLimiteHora: number
+) => {
   const hoje = formatLocalDateKey(new Date());
   const resultado: Record<string, OfflineApontamento[]> = { ...grupos };
 
   Object.entries(grupos).forEach(([data, apontamentos]) => {
     if (data >= hoje) return;
+    if (!shouldCarryOpenOddPunchToToday(data, batidaImparLimiteHora)) return;
 
     const porIntegrante = apontamentos.reduce<Record<string, OfflineApontamento[]>>((acc, apt) => {
       acc[apt.integrante_id] = acc[apt.integrante_id] || [];
@@ -285,6 +309,7 @@ export default function ClientesScreen() {
   const [ajusteBatidaMotivo, setAjusteBatidaMotivo] = useState('');
   const [savingAjusteBatida, setSavingAjusteBatida] = useState(false);
   const [keyboardHeight, setKeyboardHeight] = useState(0);
+  const [batidaImparLimiteHora, setBatidaImparLimiteHora] = useState(10);
   
   // Ajuste de localizacao
   const [novaLatitude, setNovaLatitude] = useState('');
@@ -316,12 +341,26 @@ export default function ClientesScreen() {
 
   const fetchClientes = async () => {
     try {
-      const clientesData = (await getCachedClientes())
+      const settings = await getSystemSettings();
+      const cutoffHour = settings.batida_impar_limite_hora;
+      setBatidaImparLimiteHora(cutoffHour);
+
+      let clientesData = (await getCachedClientes())
         .map(normalizeCliente)
         .filter((cliente): cliente is Cliente => Boolean(cliente));
+
+      if (clientesData.length === 0) {
+        const refreshed = await refreshClientesCache().catch(() => false);
+        if (refreshed) {
+          clientesData = (await getCachedClientes())
+            .map(normalizeCliente)
+            .filter((cliente): cliente is Cliente => Boolean(cliente));
+        }
+      }
+
       setClientes(clientesData);
       await loadApontamentosClientes(clientesData);
-      await buildPendenciasBatida(clientesData);
+      await buildPendenciasBatida(clientesData, cutoffHour);
       resolveEnderecosClientes(clientesData);
     } catch (error) {
       console.error('Error fetching clientes:', error);
@@ -355,7 +394,7 @@ export default function ClientesScreen() {
     }
   };
 
-  const buildPendenciasBatida = async (clientesData: Cliente[]) => {
+  const buildPendenciasBatida = async (clientesData: Cliente[], cutoffHour: number = batidaImparLimiteHora) => {
     try {
       const integrantesCache = await getCachedIntegrantes();
       const integrantesPorId = integrantesCache.reduce<Record<string, string>>((acc: Record<string, string>, integrante: any) => {
@@ -367,7 +406,7 @@ export default function ClientesScreen() {
 
       for (const cliente of clientesData) {
         const apontamentos = await getApontamentosHistorico(cliente.id);
-        const grupos = incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(apontamentos));
+        const grupos = incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(apontamentos), cutoffHour);
 
         Object.entries(grupos).forEach(([data, registrosDia]) => {
           const porIntegrante = registrosDia.reduce<Record<string, OfflineApontamento[]>>((acc, apt) => {
@@ -491,7 +530,10 @@ export default function ClientesScreen() {
         integrantes[i.id] = { funcao_id: i.funcao_id };
       });
       
-      const apontamentosPorDia = incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(apontamentos));
+      const apontamentosPorDia = incluirPendenciasAbertasNoDiaAtual(
+        agruparApontamentosPorJornada(apontamentos),
+        batidaImparLimiteHora
+      );
       
       // Calcular resumo por dia
       const resumos: DiaResumo[] = Object.keys(apontamentosPorDia)
@@ -554,7 +596,8 @@ export default function ClientesScreen() {
     
     try {
       const todosApontamentos = await getApontamentosHistorico(clienteDetalhes.id);
-      const apontamentos = incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(todosApontamentos))[data] || [];
+      const apontamentos =
+        incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(todosApontamentos), batidaImparLimiteHora)[data] || [];
       
       // Buscar funcoes para obter valores
       const funcoesResponse = await getCachedFuncoes();

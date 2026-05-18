@@ -30,6 +30,7 @@ import {
   updatePendingBeatAdjustmentStatusByRequestId,
   upsertCachedCliente,
 } from '../../src/services/offlineStorage';
+import { refreshApontamentosCache, refreshClientesCache } from '../../src/services/syncService';
 
 interface GeoLocation {
   latitude: number;
@@ -57,6 +58,11 @@ interface IntegranteResumo {
   tempo_minutos: number;
   localizacao_status: 'aprovado' | 'pendente_aprovacao' | 'recusado';
   batidas_impares: boolean;
+  fase?: string | null;
+  dia_extra?: boolean;
+  funcao_extra?: boolean;
+  cronograma_status?: 'aprovado' | 'pendente_aprovacao' | 'recusado';
+  manutencao_status?: 'aprovado' | 'pendente_aprovacao' | 'recusado';
 }
 
 interface DiaResumo {
@@ -110,6 +116,11 @@ interface JornadaIntegranteResumo {
   tempo_minutos: number;
   localizacao_status: 'aprovado' | 'pendente_aprovacao' | 'recusado';
   batidas_impares: boolean;
+  fase?: string | null;
+  dia_extra: boolean;
+  funcao_extra: boolean;
+  cronograma_status: 'aprovado' | 'pendente_aprovacao' | 'recusado';
+  manutencao_status: 'aprovado' | 'pendente_aprovacao' | 'recusado';
 }
 
 const toLocalDate = (value: string | Date) => {
@@ -230,7 +241,12 @@ const calcularJornadaIntegrante = (apontamentos: OfflineApontamento[]): JornadaI
   let ultimaSaida: string | null = null;
   let totalMinutos = 0;
   let status: JornadaIntegranteResumo['localizacao_status'] = 'aprovado';
+  let cronogramaStatus: JornadaIntegranteResumo['cronograma_status'] = 'aprovado';
+  let manutencaoStatus: JornadaIntegranteResumo['manutencao_status'] = 'aprovado';
   let saldoAberto = 0;
+  let fase: string | null = null;
+  let diaExtra = false;
+  let funcaoExtra = false;
 
   ordenados.forEach((apt) => {
     if (apt.tipo === 'entrada') {
@@ -252,6 +268,20 @@ const calcularJornadaIntegrante = (apontamentos: OfflineApontamento[]): JornadaI
     } else if ((apt.localizacao_status === 'pendente_aprovacao' || !apt.synced) && status !== 'recusado') {
       status = 'pendente_aprovacao';
     }
+
+    if (!fase && apt.cronograma_fase_sigla) fase = apt.cronograma_fase_sigla;
+    diaExtra = diaExtra || apt.dia_extra === true;
+    funcaoExtra = funcaoExtra || apt.funcao_extra === true;
+    if (apt.cronograma_status === 'recusado') {
+      cronogramaStatus = 'recusado';
+    } else if (apt.cronograma_status === 'pendente_aprovacao' && cronogramaStatus !== 'recusado') {
+      cronogramaStatus = 'pendente_aprovacao';
+    }
+    if (apt.manutencao_status === 'recusado') {
+      manutencaoStatus = 'recusado';
+    } else if (apt.manutencao_status === 'pendente_aprovacao' && manutencaoStatus !== 'recusado') {
+      manutencaoStatus = 'pendente_aprovacao';
+    }
   });
 
   const batidasImpares = ordenados.length % 2 !== 0 || saldoAberto !== 0;
@@ -266,6 +296,11 @@ const calcularJornadaIntegrante = (apontamentos: OfflineApontamento[]): JornadaI
     tempo_minutos: totalMinutos,
     localizacao_status: status,
     batidas_impares: batidasImpares,
+    fase,
+    dia_extra: diaExtra,
+    funcao_extra: funcaoExtra,
+    cronograma_status: cronogramaStatus,
+    manutencao_status: manutencaoStatus,
   };
 };
 
@@ -330,9 +365,23 @@ export default function MeusPontosScreen() {
 
   const fetchClientes = async () => {
     try {
-      const clientesData = (await getCachedClientes())
+      let clientesData = (await getCachedClientes())
         .map(normalizeCliente)
         .filter((cliente): cliente is Cliente => Boolean(cliente));
+
+      if (clientesData.length === 0) {
+        const refreshed = await refreshClientesCache().catch(() => false);
+        if (refreshed) {
+          clientesData = (await getCachedClientes())
+            .map(normalizeCliente)
+            .filter((cliente): cliente is Cliente => Boolean(cliente));
+        }
+      }
+
+      if (clientesData.length > 0) {
+        await refreshApontamentosCache().catch(() => null);
+      }
+
       setClientes(clientesData);
       await loadApontamentosClientes(clientesData);
       const ajustesApi = await refreshBeatAdjustmentStatuses();
@@ -582,7 +631,9 @@ export default function MeusPontosScreen() {
             const valor = funcaoId ? funcoes[funcaoId]?.valor || 0 : 0;
             const aprovado = !jornada.batidas_impares
               && registros.every((apt) => apt.synced && (apt.localizacao_status || 'aprovado') === 'aprovado');
-            if (aprovado) {
+            const cronogramaAprovado = jornada.cronograma_status === 'aprovado';
+            const manutencaoAprovada = jornada.manutencao_status === 'aprovado';
+            if (aprovado && cronogramaAprovado && manutencaoAprovada) {
               valorAprovado += valor;
             } else if (jornada.entrada || jornada.saida) {
               valorNaoAprovado += valor;
@@ -624,7 +675,8 @@ export default function MeusPontosScreen() {
     
     try {
       const todosApontamentos = await getApontamentosHistorico(clienteDetalhes.id);
-      const apontamentos = incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(todosApontamentos))[data] || [];
+      const apontamentos =
+        incluirPendenciasAbertasNoDiaAtual(agruparApontamentosPorJornada(todosApontamentos))[data] || [];
       
       // Buscar funcoes para obter valores
       const funcoesResponse = await getCachedFuncoes();
@@ -658,6 +710,11 @@ export default function MeusPontosScreen() {
             tempo_minutos: 0,
             localizacao_status: 'aprovado',
             batidas_impares: false,
+            fase: null,
+            dia_extra: false,
+            funcao_extra: false,
+            cronograma_status: 'aprovado',
+            manutencao_status: 'aprovado',
           };
         }
         
@@ -692,6 +749,11 @@ export default function MeusPontosScreen() {
         integrantesMap[integranteId].tempo_minutos = jornada.tempo_minutos;
         integrantesMap[integranteId].localizacao_status = jornada.localizacao_status;
         integrantesMap[integranteId].batidas_impares = jornada.batidas_impares;
+        integrantesMap[integranteId].fase = jornada.fase;
+        integrantesMap[integranteId].dia_extra = jornada.dia_extra;
+        integrantesMap[integranteId].funcao_extra = jornada.funcao_extra;
+        integrantesMap[integranteId].cronograma_status = jornada.cronograma_status;
+        integrantesMap[integranteId].manutencao_status = jornada.manutencao_status;
         if (jornada.batidas_impares) {
           integrantesMap[integranteId].funcao_nome = `${integrantesMap[integranteId].funcao_nome} - batida pendente`;
         }
@@ -1147,6 +1209,45 @@ export default function MeusPontosScreen() {
                                 ? 'Localizacao recusada'
                                 : 'Localizacao pendente'}
                           </Text>
+                        </View>
+                        <View style={styles.cronogramaBadges}>
+                          <View style={styles.infoBadge}>
+                            <Text style={styles.infoBadgeText}>Fase: {int.fase || '-'}</Text>
+                          </View>
+                          {int.dia_extra && (
+                            <View style={[styles.infoBadge, styles.infoBadgeWarning]}>
+                              <Text style={styles.infoBadgeText}>Dia extra</Text>
+                            </View>
+                          )}
+                          {int.funcao_extra && (
+                            <View style={[styles.infoBadge, styles.infoBadgeWarning]}>
+                              <Text style={styles.infoBadgeText}>Funcao extra</Text>
+                            </View>
+                          )}
+                          {int.cronograma_status && int.cronograma_status !== 'aprovado' && (
+                            <View
+                              style={[
+                                styles.infoBadge,
+                                int.cronograma_status === 'recusado' ? styles.infoBadgeDanger : styles.infoBadgeWarning,
+                              ]}
+                            >
+                              <Text style={styles.infoBadgeText}>
+                                {int.cronograma_status === 'recusado' ? 'Cronograma recusado' : 'Cronograma pendente'}
+                              </Text>
+                            </View>
+                          )}
+                          {int.manutencao_status && int.manutencao_status !== 'aprovado' && (
+                            <View
+                              style={[
+                                styles.infoBadge,
+                                int.manutencao_status === 'recusado' ? styles.infoBadgeDanger : styles.infoBadgeWarning,
+                              ]}
+                            >
+                              <Text style={styles.infoBadgeText}>
+                                {int.manutencao_status === 'recusado' ? 'Manutencao recusada' : 'Manutencao pendente'}
+                              </Text>
+                            </View>
+                          )}
                         </View>
                       </View>
                       <View style={styles.integranteHorarios}>
@@ -1739,6 +1840,30 @@ const styles = StyleSheet.create({
     backgroundColor: '#2E7D32',
   },
   statusBadgeText: {
+    color: '#fff',
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  cronogramaBadges: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  infoBadge: {
+    alignSelf: 'flex-start',
+    borderRadius: 6,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    backgroundColor: '#1976D2',
+  },
+  infoBadgeWarning: {
+    backgroundColor: '#F9A825',
+  },
+  infoBadgeDanger: {
+    backgroundColor: '#C62828',
+  },
+  infoBadgeText: {
     color: '#fff',
     fontSize: 12,
     fontWeight: '700',

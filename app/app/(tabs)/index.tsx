@@ -21,6 +21,7 @@ import {
   addPendingApontamento,
   getPendingLocationAdjustmentForCliente,
   OfflineApontamento,
+  getSystemSettings,
 } from '../../src/services/offlineStorage';
 import { getRandomChallenge, verifyLiveness, LivenessResult } from '../../src/services/livenessDetection';
 import { verifyOfflineDeviceBiometric } from '../../src/services/biometricAuth';
@@ -46,7 +47,6 @@ interface Integrante {
   nome: string;
   cpf: string;
   funcao_nome: string;
-  biometria_facial: string | null;
 }
 
 interface Presente {
@@ -59,6 +59,46 @@ interface Presente {
 const MOVEMENT_CAPTURE_DELAY_MS = 5000;
 const ENABLE_LIVENESS_MOVEMENT = false;
 const FACE_SCAN_INTERVAL_MS = 1200;
+
+const toLocalDate = (value: string | Date) => {
+  const date = value instanceof Date ? new Date(value.getTime()) : new Date(value);
+  return new Date(date.getFullYear(), date.getMonth(), date.getDate());
+};
+
+const formatLocalDateKey = (value: string | Date) => {
+  const date = toLocalDate(value);
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
+
+const parseLocalDateKey = (value: string) => {
+  const match = value.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return toLocalDate(value);
+
+  const [, year, month, day] = match;
+  return new Date(Number(year), Number(month) - 1, Number(day));
+};
+
+const shouldCarryOpenOddPunchToToday = (
+  data: string,
+  batidaImparLimiteHora: number,
+  referenceDate: Date = new Date()
+) => {
+  const baseDate = parseLocalDateKey(data);
+  const cutoff = new Date(
+    baseDate.getFullYear(),
+    baseDate.getMonth(),
+    baseDate.getDate() + 1,
+    batidaImparLimiteHora,
+    0,
+    0,
+    0
+  );
+
+  return referenceDate.getTime() <= cutoff.getTime();
+};
 
 export default function PontoScreen() {
   const [permission, requestPermission] = useCameraPermissions();
@@ -74,6 +114,7 @@ export default function PontoScreen() {
   const [tipoApontamento, setTipoApontamento] = useState<'entrada' | 'saida'>('entrada');
   const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
+  const [batidaImparLimiteHora, setBatidaImparLimiteHora] = useState(10);
   const [cameraRef, setCameraRef] = useState<any>(null);
   const [cameraFacing, setCameraFacing] = useState<'front' | 'back'>('front');
   const [fotoCapturada, setFotoCapturada] = useState<string | null>(null);
@@ -135,7 +176,11 @@ export default function PontoScreen() {
       fetchIntegrantes();
       fetchPresentes();
     }
-  }, [clienteSelecionado]);
+  }, [clienteSelecionado, batidaImparLimiteHora]);
+
+  useEffect(() => {
+    loadSystemSettings();
+  }, []);
 
   const initializePermissions = async () => {
     try {
@@ -224,31 +269,49 @@ export default function PontoScreen() {
   };
 
   const fetchIntegrantes = async () => {
-    return;
+      return;
+  };
+
+  const loadSystemSettings = async () => {
+    try {
+      const settings = await getSystemSettings();
+      setBatidaImparLimiteHora(settings.batida_impar_limite_hora);
+    } catch (error) {
+      console.error('Error loading system settings:', error);
+    }
   };
 
   const fetchPresentes = async () => {
     if (!clienteSelecionado) return;
-    
+      
     try {
       const [historico, integrantes] = await Promise.all([
         getApontamentosHistorico(clienteSelecionado.id),
         getCachedIntegrantes(),
-      ]);
-      const integrantesMap = new Map(integrantes.map((integrante) => [integrante.id, integrante]));
-      const statusPorIntegrante = new Map<string, OfflineApontamento>();
+        ]);
+        const integrantesMap = new Map(integrantes.map((integrante) => [integrante.id, integrante]));
+        const statusPorIntegrante = new Map<string, OfflineApontamento>();
+        const now = new Date();
+        const hoje = formatLocalDateKey(now);
 
-      [...historico]
-        .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
-        .forEach((apontamento) => {
-          if (apontamento.localizacao_status === 'recusado') return;
+        [...historico]
+          .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime())
+          .forEach((apontamento) => {
+            if (apontamento.localizacao_status === 'recusado') return;
 
-          if (apontamento.tipo === 'entrada') {
-            statusPorIntegrante.set(apontamento.integrante_id, apontamento);
-          } else {
-            statusPorIntegrante.delete(apontamento.integrante_id);
-          }
-        });
+            const dataApontamento = formatLocalDateKey(apontamento.timestamp);
+            const podeCarregarParaHoje =
+              dataApontamento === hoje ||
+              shouldCarryOpenOddPunchToToday(dataApontamento, batidaImparLimiteHora, now);
+
+            if (apontamento.tipo === 'entrada') {
+              if (podeCarregarParaHoje) {
+                statusPorIntegrante.set(apontamento.integrante_id, apontamento);
+              }
+            } else {
+              statusPorIntegrante.delete(apontamento.integrante_id);
+            }
+          });
 
       const presentesLocais: Presente[] = [];
       for (const apontamento of statusPorIntegrante.values()) {
@@ -259,7 +322,6 @@ export default function PontoScreen() {
             nome: integrante?.nome || apontamento.integrante_nome,
             cpf: integrante?.cpf || '',
             funcao_nome: integrante?.funcao_nome || '',
-            biometria_facial: integrante?.biometria_facial || null,
           },
           entrada: apontamento.timestamp,
           dentro_do_raio: true,
@@ -276,12 +338,13 @@ export default function PontoScreen() {
 
   const onRefresh = useCallback(async () => {
     setRefreshing(true);
+    await loadSystemSettings();
     await initializePermissions();
     if (clienteSelecionado) {
       await fetchPresentes();
     }
     setRefreshing(false);
-  }, [clienteSelecionado]);
+  }, [clienteSelecionado, batidaImparLimiteHora]);
 
   const handleSelectCliente = async (cliente: Cliente) => {
     if (!permission?.granted) {
@@ -581,7 +644,7 @@ export default function PontoScreen() {
           latitude: location.coords.latitude,
           longitude: location.coords.longitude,
         },
-        biometria_facial: fotoCapturada,
+        biometria_facial: offlineFaceVerified ? '' : fotoCapturada,
         timestamp: new Date().toISOString(),
         synced: false,
         liveness_verified: livenessResult?.passed || false,

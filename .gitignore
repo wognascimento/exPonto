@@ -11,9 +11,14 @@ app/android/build/
 app/android/.cxx/
 app/android/local.properties
 app/.android-sdk/
+app/.gradle-user-home/
 app/.metro-cache/
 app/dist/
 app/web-build/
+app/xp/
+gh/
+xp/
+xponto-build/
 
 api/bin/
 api/obj/

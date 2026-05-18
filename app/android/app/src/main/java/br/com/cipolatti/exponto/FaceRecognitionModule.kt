@@ -1,4 +1,4 @@
-package com.anonymous.controleponto
+package br.com.cipolatti.exponto
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory

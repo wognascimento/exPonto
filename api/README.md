@@ -3,6 +3,10 @@
 API ASP.NET Core criada para substituir o backend FastAPI mantendo os contratos usados pelo app Expo.
 Esta versao usa PostgreSQL.
 
+Documentacao completa de uso dos endpoints, payloads e cronograma:
+
+- `docs/documentacao_api.md`
+
 ## Banco de dados
 
 1. Crie o banco:
@@ -17,7 +21,7 @@ create database ponto_biometrico;
 psql "Host=192.168.0.23;Port=5432;Database=ponto_biometrico;Username=postgres" -f api/schema.sql
 ```
 
-3. Ajuste a connection string em `appsettings.json` ou por variavel de ambiente:
+3. Ajuste a connection string em `appsettings.Local.json` ou por variavel de ambiente:
 
 - `ConnectionStrings__Postgres`
 
@@ -27,7 +31,7 @@ psql "Host=192.168.0.23;Port=5432;Database=ponto_biometrico;Username=postgres" -
 dotnet run --project api/EquipeExterna.Api.csproj --urls http://0.0.0.0:5000
 ```
 
-Configure `ConnectionStrings:Postgres` e `Jwt:Secret` por `appsettings.json` ou variaveis de ambiente:
+Configure `ConnectionStrings:Postgres` e `Jwt:Secret` por `appsettings.Local.json` ou variaveis de ambiente:
 
 - `ConnectionStrings__Postgres`
 - `Jwt__Secret`
@@ -35,11 +39,50 @@ Configure `ConnectionStrings:Postgres` e `Jwt:Secret` por `appsettings.json` ou 
 - `AppLinks__UrlIos`
 - `Email__Enabled`
 - `Email__FromAddress`
+- `Email__AdminAddress`
 - `Email__Smtp__Host`
 - `Email__Smtp__Port`
 - `Email__Smtp__UserName`
 - `Email__Smtp__Password`
 - `Email__Smtp__EnableSsl`
+- `MaintenanceApproval__AdminEmail`
+- `MaintenanceApproval__PublicBaseUrl`
+- `MaintenanceApproval__AdValidationUrl`
+- `MaintenanceApproval__AdValidationApiKey`
+- `MissingPointingAlert__Enabled`
+- `MissingPointingAlert__OperationalEmail`
+- `MissingPointingAlert__Hour`
+- `MissingPointingAlert__Minute`
+- `MissingPointingAlert__TimeZoneId`
+- `MissingPointingAlert__TargetDayOffset`
+
+O arquivo versionado `api/appsettings.json` deve permanecer sem segredos reais. Para desenvolvimento local, use `api/appsettings.Local.json`, que ja esta ignorado no Git:
+
+```json
+{
+  "ConnectionStrings": {
+    "Postgres": "Host=SEU_HOST;Port=5432;Database=ponto_biometrico;Username=SEU_USUARIO;Password=SUA_SENHA"
+  },
+  "Jwt": {
+    "Secret": "gere-um-segredo-forte-para-desenvolvimento"
+  },
+  "Email": {
+    "Enabled": true,
+    "FromName": "Equipe Externa",
+    "FromAddress": "no-reply@suaempresa.com.br",
+    "AdminAddress": "admin@suaempresa.com.br",
+    "Smtp": {
+      "Host": "smtp.suaempresa.com.br",
+      "Port": 587,
+      "UserName": "usuario-smtp",
+      "Password": "senha-smtp",
+      "EnableSsl": true
+    }
+  }
+}
+```
+
+Em ambientes fora de desenvolvimento, a API agora falha ao iniciar se ainda estiver com a connection string padrao ou com `Jwt:Secret` padrao.
 
 Depois aponte o app para a API:
 
@@ -91,11 +134,12 @@ Para ativar, configure SMTP em `appsettings.json` ou por variaveis de ambiente:
   "UrlAndroid": "https://link-do-aplicativo-android",
   "UrlIos": "https://link-do-aplicativo-ios"
 },
-"Email": {
-  "Enabled": true,
-  "FromName": "Equipe Externa",
-  "FromAddress": "no-reply@suaempresa.com.br",
-  "Smtp": {
+  "Email": {
+    "Enabled": true,
+    "FromName": "Equipe Externa",
+    "FromAddress": "no-reply@suaempresa.com.br",
+    "AdminAddress": "admin@suaempresa.com.br",
+    "Smtp": {
     "Host": "smtp.suaempresa.com.br",
     "Port": 587,
     "UserName": "usuario-smtp",
@@ -171,8 +215,47 @@ Na troca ou reativacao de dispositivo, o app apaga o SQLite local e sincroniza o
 - `POST /api/apontamentos/identificar`
 - `POST /api/sync/apontamentos`
 - `GET /api/integrantes/face-encodings`
+- `GET|POST /api/usuarios-vinculados`
+- `GET /api/cronograma/fases?cliente_id=...`
+- `POST /api/cronograma/fases`
+- `POST /api/cronograma/importar`
+- `GET /api/manutencoes-excecoes/{id}/aprovar?token=...`
+- `GET /api/manutencoes-excecoes/{id}/recusar?token=...`
+- `POST /api/solicitacoes-ajuste`
+- `POST /api/solicitacoes-ajuste-batida`
 
 Observacao: a API .NET usa uma assinatura local derivada da imagem para compatibilidade inicial. Para producao, o ideal e acoplar um servico especializado de reconhecimento facial/liveness.
+
+## Cronograma e manutencao
+
+Novas integracoes devem usar o campo `fase` em cronograma. O campo antigo `sigla` nao deve ser usado em novos envios.
+
+Fases previstas:
+
+- `MONTAGEM`
+- `MANUTENCAO`
+- `DESMONTAGEM`
+
+A rota `POST /api/cronograma/importar` permite enviar clientes, fases e limites de funcoes em uma unica chamada. Os limites de funcoes do cronograma sao comparados por nome/base da funcao, nao pelo `funcao_id` vinculado ao usuario.
+
+Quando uma manutencao nao for identificada, a API envia email para aprovacao ou recusa e atualiza o status na proxima sincronizacao do app.
+
+## Alerta diario de apontamento nao enviado
+
+A API possui um job interno que pode enviar email diario para a equipe operacional com os responsaveis que tinham cronograma no dia, mas nao enviaram apontamento.
+
+Configuracao sugerida no `api.env`:
+
+```text
+MissingPointingAlert__Enabled=true
+MissingPointingAlert__OperationalEmail=operacional@empresa.com.br
+MissingPointingAlert__Hour=7
+MissingPointingAlert__Minute=0
+MissingPointingAlert__TimeZoneId=America/Sao_Paulo
+MissingPointingAlert__TargetDayOffset=0
+```
+
+`TargetDayOffset=0` consulta o dia atual. Use `-1` caso queira alertar sobre o dia anterior.
 
 ## Cadastro de clientes sem autenticacao
 

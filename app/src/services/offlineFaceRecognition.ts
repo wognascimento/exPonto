@@ -96,7 +96,7 @@ export async function identifyCachedIntegrante(photoUri: string, photoBase64?: s
 
   if (active.length === 0) {
     const hasInvalidLocalBiometrics = cached.some(
-      (integrante) => integrante.ativo && (integrante.biometria_facial || integrante.face_encoding?.length)
+      (integrante) => integrante.ativo && (integrante.face_encoding?.length || 0) > 0
     );
 
     return {

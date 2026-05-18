@@ -1,6 +1,6 @@
 {
   "expo": {
-    "name": "Controle de Ponto",
+    "name": "ExPonto",
     "slug": "controle-ponto",
     "version": "1.0.0",
     "orientation": "portrait",
@@ -19,7 +19,7 @@
     "android": {
       "adaptiveIcon": {
         "foregroundImage": "./assets/images/logo-ponto.png",
-        "backgroundColor": "#000000"
+        "backgroundColor": "#DBE8C5"
       },
       "edgeToEdgeEnabled": true,
       "permissions": [
@@ -29,7 +29,8 @@
         "android.permission.USE_BIOMETRIC",
         "android.permission.USE_FINGERPRINT"
       ],
-      "package": "com.anonymous.controleponto"
+      "package": "br.com.cipolatti.exponto",
+      "versionCode": 1
     },
     "web": {
       "bundler": "metro",
@@ -66,7 +67,12 @@
           "locationAlwaysAndWhenInUsePermission": "Permitir acesso à localização para verificar presença no local de trabalho."
         }
       ],
-      "expo-sqlite"
+      [
+        "expo-sqlite",
+        {
+          "useSQLCipher": true
+        }
+      ]
     ],
     "experiments": {
       "typedRoutes": true
